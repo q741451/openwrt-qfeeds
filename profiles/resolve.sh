@@ -54,8 +54,11 @@ fi
 [ "${CPKG_DIY_BASE:-0}" -ne 0 ] && add basekeep easydeamon
 
 # 3. Transparent proxy SS suite (requires kernel TPROXY capability)
-if [ "${CPKG_SS:-0}" -ne 0 ] && [ "$HAS_KMOD" -ne 0 ]; then
-	add -dnsmasq dnsmasq-full luci-app-shadowsocksx shadowsocksx-libev
+#    =1: core SS + rules + TPROXY kmod + dnsmultizone (no dnsmasq-full domain-set routing)
+#    =2: full (adds -dnsmasq + dnsmasq-full for domain-based nftset/ipset routing)
+if [ "${CPKG_SS:-0}" -ge 1 ] && [ "$HAS_KMOD" -ne 0 ]; then
+	[ "${CPKG_SS:-0}" -ge 2 ] && add -dnsmasq dnsmasq-full
+	add luci-app-shadowsocksx shadowsocksx-libev
 	if [ "$PACKAGE_VERSION" -ge 19 ]; then add luci-i18n-shadowsocksx-zh-cn
 	else add luci-i18n-shadowsocksx-zh_Hans; fi
 	if [ "$PACKAGE_VERSION" -ge 23 ]; then
