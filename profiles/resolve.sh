@@ -151,14 +151,14 @@ if [ "$CPKG_QEMU" -ge 2 ]; then
 	add kmod-kvm-intel kmod-kvm-amd
 fi
 
-# Network services: wireguard, wol, ddns, mentohust-rp, socat, natmap, intraportmap
+# Network services: wireguard, wol, ddns, socat, natmap, intraportmap
 if [ "$CPKG_NET_SERVICE" -ne 0 ]; then
 	add luci-proto-wireguard qrencode
 	add luci-app-wol luci-i18n-wol-zh-cn
 	add luci-app-ddns ca-certificates luci-i18n-ddns-zh-cn
 	[ "$PACKAGE_VERSION" -ge 21 ] && add ddns-scripts-cloudflare
 	[ "$PACKAGE_VERSION" -ge 22 ] && add ddns-scripts-dnspod
-	add mentohust-rp socat
+	add socat
 	if [ "$PACKAGE_VERSION" -ge 22 ]; then
 		add natmap luci-app-natmap
 		[ "$PACKAGE_VERSION" -ge 23 ] && add luci-i18n-natmap-zh-cn
