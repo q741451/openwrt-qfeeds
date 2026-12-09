@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<title>Mlocate Web Search</title>
+		<link rel="stylesheet" href="/find-file/css/bootstrap-3.3.7.min.css">
+		<link rel="stylesheet" href="/find-file/css/bootstrap-theme-3.3.7.min.css">
+
+	</head>
+	<body>
+		<div class="container">
+			<h1>Simple Mlocate Search <small>Searching {{hostname|safe}}</small></h1>
+			<form class="form-inline" method="get">
+				<div class="form-group">
+					<label class="requiredField" for="searchbox">Query: </label>
+					<input type="text" class="form-control" style="width:480px" id="searchbox" name="searchbox" placeholder="text" autocomplete="off"  {{searchboxvalue|safe}}>
+				</div>
+				<div class="checkbox">
+					<label>
+						<input type="checkbox" name="caseSensitive" id="caseSensitive" {{casesensitivechecked|safe}}> Case Sensitive
+					</label>
+				</div>
+				<div class="checkbox">
+					<label>
+						<input type="checkbox" name="updateDB" id="updateDB"> Update Database
+					</label>
+				</div>
+				<button type="submit" class="btn btn-default">Go</button>
+			</form>
+			<br>
+                        {{warning|safe}}
+			<ul>
+				{{resultslist|safe}}
+			</ul>
+		</div>
+	</body>
+</html>

@@ -1,0 +1,42 @@
+#!/bin/sh /etc/rc.common
+
+START=90
+STOP=15
+
+NAME=easydeamon
+
+EASY_DAEMON_CMD=/usr/bin/easydeamon.sh
+
+handle_interface() {
+    local config="$1"
+    local is_kill="$2"
+
+    config_get instance_deamon_name "$config" name
+    config_get instance_deamon_enable "$config" enable
+    config_get instance_cmd "$config" cmd
+    config_get instance_deamon_parm "$config" deamon_parm
+
+    instance_name="$instance_deamon_name""_""$config"
+
+    if [ "$is_kill" = "1" ] ; then
+        $EASY_DAEMON_CMD $instance_name -k
+    else
+        if [ "$instance_deamon_enable" != "1" ] ; then
+            return
+        fi
+        $EASY_DAEMON_CMD $instance_name "$instance_cmd" "$instance_deamon_parm" > /dev/null 2>&1 &
+    fi
+}
+
+start() {
+    config_load $NAME
+    config_foreach handle_interface instance 0
+}
+
+stop() {
+    config_load $NAME
+    config_foreach handle_interface instance 1
+}
+
+
+

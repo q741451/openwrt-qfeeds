@@ -1,0 +1,22 @@
+{
+	"luci-app-shadowsocks": {
+		"description": "Grant UCI access and RPC access for luci-app-shadowsocks",
+		"read": {
+			"uci": [ "shadowsocks", "firewall" ],
+			"ubus": {
+				"luci.shadowsocksx": [ "environment", "status", "ports" ],
+				"service": [ "list" ]
+			},
+			"file": {
+				"/etc/passwd": [ "read" ],
+				"/etc/init.d/shadowsocks": [ "exec" ]
+			}
+		},
+		"write": {
+			"uci": [ "shadowsocks" ],
+			"file": {
+				"/etc/init.d/shadowsocks": [ "exec" ]
+			}
+		}
+	}
+}

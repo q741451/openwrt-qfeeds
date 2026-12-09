@@ -1,0 +1,5 @@
+#!/bin/sh
+uci -q get shadowsocks.@general[0] >/dev/null || uci add shadowsocks general >/dev/null
+uci commit shadowsocks
+
+exit 0

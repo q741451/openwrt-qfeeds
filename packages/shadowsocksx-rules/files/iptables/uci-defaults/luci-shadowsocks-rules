@@ -1,0 +1,10 @@
+#!/bin/sh
+
+uci -q batch <<-EOF >/dev/null
+	delete firewall.shadowsocks
+	set firewall.shadowsocks=include
+	set firewall.shadowsocks.type=script
+	set firewall.shadowsocks.path=/var/etc/shadowsocks.include
+	commit firewall
+EOF
+exit 0

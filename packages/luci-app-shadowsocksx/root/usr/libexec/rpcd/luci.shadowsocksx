@@ -1,0 +1,68 @@
+#!/bin/sh
+# Copyright (C) 2014-2026 Jian Chang <aa65535@live.com>
+# Licensed to the public under the GNU General Public License v3.
+#
+# ubus-based rpcd backend for luci-app-shadowsocksx.
+
+. /usr/share/libubox/jshn.sh
+
+has_bin() {
+	command -v "$1" >/dev/null 2>&1
+}
+
+listen_ports() { # tcp|udp
+	local state=0A
+	[ "$1" = udp ] && state=07
+	cat /proc/net/$1 /proc/net/${1}6 2>/dev/null | awk -v st=$state '
+		function hex(s,  i, n) {
+			n = 0
+			for (i = 1; i <= length(s); i++)
+				n = n * 16 + index("0123456789ABCDEF", toupper(substr(s, i, 1))) - 1
+			return n
+		}
+		$4 == st { split($2, a, ":"); print hex(a[2]) }' | sort -un
+}
+
+case "$1" in
+	list)
+		echo '{ "environment": {}, "status": {}, "ports": {} }'
+		;;
+	call)
+		case "$2" in
+			environment)
+				has_ss_redir=0
+				has_bin ss-redir && has_ss_redir=1
+
+				fast_open=0
+				fo_bit=$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null)
+				if [ -n "$fo_bit" ] && [ $(( fo_bit & 1 )) -eq 1 ]; then
+					fast_open=1
+				fi
+
+				json_init
+				json_add_boolean has_ss_redir $has_ss_redir
+				json_add_boolean support_fast_open $fast_open
+				json_dump
+				;;
+			status)
+				ubus call service list "{ \"name\": \"shadowsocks\" }"
+				;;
+			ports)
+				# listening TCP ports / bound UDP ports
+				json_init
+				for proto in tcp udp; do
+					json_add_array $proto
+					for port in $(listen_ports $proto); do
+						json_add_int "" $port
+					done
+					json_close_array
+				done
+				json_dump
+				;;
+			*)
+				echo '{ "error": "not found" }'
+				exit 1
+				;;
+		esac
+		;;
+esac

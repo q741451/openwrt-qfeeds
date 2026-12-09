@@ -1,0 +1,408 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "%s (missing)"
+msgstr "%s（不存在）"
+
+msgid "%s does not exist"
+msgstr "%s 不存在"
+
+msgid "%u seconds"
+msgstr "%u 秒"
+
+msgid "A domain is resolved through the WAN DNS at start"
+msgstr "域名在启动时经 WAN 的 DNS 解析"
+
+msgid "A domain needs %SERVER%"
+msgstr "域名需在命令中使用 %SERVER%"
+
+msgid "A profile picks zones and rules, edited below; assign hosts in Access Control"
+msgstr "策略决定流量走哪些区域，在下方编辑；在访问控制里给主机指定策略"
+
+msgid "Access Control"
+msgstr "访问控制"
+
+msgid "Add address list files, then use them in the IP rules of a profile"
+msgstr "添加地址列表文件，再到策略的 IP 规则里使用"
+
+msgid "Add proxy servers here, then pick them in Zones"
+msgstr "在这里添加代理服务器，再到区域里选用"
+
+msgid "Add the zones of the IP rules; earlier ones first"
+msgstr "添加 IP 规则所用的区域，靠前的优先"
+
+msgid "Address Type"
+msgstr "地址类型"
+
+msgid "Advanced"
+msgstr "高级"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Already used"
+msgstr "已被使用"
+
+msgid "As seen from the server"
+msgstr "从服务器端看的地址"
+
+msgid "Assign profiles by IP, MAC or router user; others use the default profile, users the router's"
+msgstr "按 IP、MAC 或本机用户指定策略；未列出的走默认策略，用户随路由器自身"
+
+msgid "Block"
+msgstr "屏蔽"
+
+msgid "Command"
+msgstr "命令"
+
+msgid "Connection Timeout"
+msgstr "连接超时"
+
+msgid "DNS"
+msgstr "DNS"
+
+msgid "DNS Port"
+msgstr "DNS 端口"
+
+msgid "DNS Processes"
+msgstr "DNS 进程数"
+
+msgid "DNS Split Port"
+msgstr "DNS 分流端口"
+
+msgid "DNS Upstream"
+msgstr "DNS 上游"
+
+msgid "DNS Upstream Port"
+msgstr "DNS 上游端口"
+
+msgid "DNS of these hosts to the router goes here; empty: 53"
+msgstr "本策略主机发往路由器的 DNS 转到此端口；空即 53"
+
+msgid "Default Profile"
+msgstr "默认策略"
+
+msgid "Direct"
+msgstr "直连"
+
+msgid "Via UDP"
+msgstr "复用 UDP"
+
+msgid "Via TCP"
+msgstr "复用 TCP"
+
+msgid "Requires a UDP exit server"
+msgstr "需要先配置 UDP 出口服务器"
+
+msgid "Requires a TCP exit server"
+msgstr "需要先配置 TCP 出口服务器"
+
+msgid "Expecting an IP address"
+msgstr "请填写 IP 地址"
+
+msgid "Disable"
+msgstr "禁用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Dnsmasq Directory"
+msgstr "dnsmasq 目录"
+
+msgid "Domain Rules"
+msgstr "域名规则"
+
+msgctxt "zone exit"
+msgid "Drop"
+msgstr "丢弃"
+
+msgid "Drop the answers of this family"
+msgstr "丢弃这一族的应答"
+
+msgid "Edit Profile"
+msgstr "编辑策略"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Encrypt Method"
+msgstr "加密方式"
+
+msgid "Exclude"
+msgstr "排除"
+
+msgid "Expecting a domain name"
+msgstr "应为域名"
+
+msgid "Expecting a port number, reject or drop"
+msgstr "应为端口号、reject 或 drop"
+
+msgid "Expecting an IP address"
+msgstr "应为 IP 地址"
+
+msgctxt "shadowsocks validation"
+msgid "Expecting: %s"
+msgstr "请输入：%s"
+
+msgid "File"
+msgstr "文件"
+
+msgid "Firewall zone lan"
+msgstr "防火墙 lan 区域"
+
+msgid "For an upstream that blocks domains with NXDOMAIN"
+msgstr "上游以 NXDOMAIN 屏蔽域名时勾选"
+
+msgid "For unassigned hosts"
+msgstr "未分配策略的主机使用"
+
+msgid "Front"
+msgstr "前置"
+
+msgid "General"
+msgstr "常规"
+
+msgid "Global Settings"
+msgstr "全局设置"
+
+msgid "Grant UCI access and RPC access for luci-app-shadowsocks"
+msgstr "授予 luci-app-shadowsocks 的 UCI 和 RPC 访问权限"
+
+msgid "Host"
+msgstr "主机"
+
+msgid "Hosts"
+msgstr "主机"
+
+msgid "IP Rules"
+msgstr "IP 规则"
+
+msgid "IP Set"
+msgstr "IP 集"
+
+msgid "IP Sets"
+msgstr "IP 集"
+
+msgid "IP address"
+msgstr "IP 地址"
+
+msgid "IPv4 Interface"
+msgstr "IPv4 接口"
+
+msgid "IPv4 domain"
+msgstr "IPv4 域名"
+
+msgid "IPv6 Interface"
+msgstr "IPv6 接口"
+
+msgid "IPv6 domain"
+msgstr "IPv6 域名"
+
+msgid "Interfaces whose traffic is proxied"
+msgstr "透明代理生效的接口"
+
+msgid "Inverse"
+msgstr "反选"
+
+msgid "Inverse: addresses not in the set; Exclude: those in it skip the zone"
+msgstr "反选：不在集合内的地址；排除：在集合内的跳过该区域"
+
+msgid "LAN"
+msgstr "局域网"
+
+msgid "Local port of the filter"
+msgstr "过滤器的本地端口"
+
+msgid "Local port of the zone DNS"
+msgstr "本区域 DNS 的本地端口"
+
+msgctxt "IP rule type"
+msgid "Match"
+msgstr "命中"
+
+msgid "NXDOMAIN falls through"
+msgstr "NXDOMAIN 交给下一区域"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Needs a profile with DNS port 53"
+msgstr "需选 DNS 端口为 53 的策略"
+
+msgid "None"
+msgstr "无"
+
+msgid "Not enabled"
+msgstr "未启用"
+
+msgid "One domain per line"
+msgstr "每行一个域名"
+
+msgid "Other"
+msgstr "其他"
+
+msgid "Password"
+msgstr "密码"
+
+msgid "Pick a domain list and a zone: those domains go via the zone, before the IP rules"
+msgstr "选域名列表和区域：这些域名走该区域，先于 IP 规则"
+
+msgid "Pick a server for TCP, UDP and DNS to make an exit; profiles then use it"
+msgstr "为 TCP、UDP、DNS 选服务器，组成一个出口，再到策略里选用"
+
+msgid "Pick an IP set and a zone: addresses in the set go via the zone; the rest is direct"
+msgstr "选 IP 集和区域：集合里的地址走该区域，其余直连"
+
+msgid "Picks each answer among the zones by the IP rules"
+msgstr "按 IP 规则在各区域的应答中挑选"
+
+msgid "Port"
+msgstr "端口"
+
+msgctxt "shadowsocks profile"
+msgid "Profile"
+msgstr "策略"
+
+msgid "Profiles"
+msgstr "策略管理"
+
+msgid "Protocol"
+msgstr "协议"
+
+msgid "Reach this server through the exits of a zone"
+msgstr "经该区域的出口连接此服务器"
+
+msgctxt "zone exit"
+msgid "Reject"
+msgstr "拒绝"
+
+msgid "Resolv file"
+msgstr "解析文件"
+
+msgid "Router"
+msgstr "路由器自身"
+
+msgid "Router Profile"
+msgstr "路由器自身所走的策略"
+
+msgid "Running"
+msgstr "运行中"
+
+msgid "Same DNS level as the zone above: the first matching answer wins"
+msgstr "与上一个区域同一 DNS 级：谁的应答先命中用谁"
+
+msgid "Same level"
+msgstr "同级"
+
+msgid "Server Address"
+msgstr "服务器地址"
+
+msgid "Server Port"
+msgstr "服务器端口"
+
+msgid "Server Type"
+msgstr "服务器类型"
+
+msgid "Servers"
+msgstr "服务器管理"
+
+msgid "ShadowSocks"
+msgstr "影梭"
+
+msgid "Startup Delay"
+msgstr "自启动延时"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "TCP Fast Open"
+msgstr "TCP快速打开"
+
+msgid "TCP Mode"
+msgstr "TCP 模式"
+
+msgid "TCP Processes"
+msgstr "TCP 进程数"
+
+msgid "TCP no-delay"
+msgstr "TCP无延时"
+
+msgid "The default profile uses port 53"
+msgstr "默认策略只能用 53 端口"
+
+msgid "The router profile uses port 53"
+msgstr "路由器自身所走的策略只能用 53 端口"
+
+msgid "This family only; use MAC for LAN devices with IPv6"
+msgstr "仅限该族；开了 IPv6 的 LAN 设备用 MAC"
+
+msgid "This server uses this zone as front"
+msgstr "该服务器以本区为前置"
+
+msgid "This zone uses this server"
+msgstr "该区域正在使用本服务器"
+
+msgid "Traffic of the router itself"
+msgstr "路由器自身发出的流量"
+
+msgid "Transparent Proxy"
+msgstr "透明代理"
+
+msgid "Transparent proxy mode for TCP (REDIRECT or TPROXY)"
+msgstr "TCP 透明代理模式（REDIRECT 或 TPROXY）"
+
+msgid "Transparent proxy port, TCP and UDP"
+msgstr "透明代理端口，TCP 与 UDP 共用"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "UDP Processes"
+msgstr "UDP 进程数"
+
+msgid "User"
+msgstr "用户"
+
+msgid "User of router processes"
+msgstr "路由器上运行进程的用户"
+
+msgid "WAN DNS servers, for direct DNS and server names"
+msgstr "WAN 的 DNS 服务器，用于直连 DNS 与解析服务器域名"
+
+msgid "Where the proxy applies, and the profiles of unassigned hosts and the router"
+msgstr "透明代理作用的接口，以及未分配主机与路由器自身的策略"
+
+msgid "Zone"
+msgstr "区域"
+
+msgid "Zones"
+msgstr "区域"
+
+msgid "Zones & IP Sets"
+msgstr "区域与 IP 集"
+
+msgid "a-z 0-9 _, starts with a letter, at most 9"
+msgstr "a-z 0-9 _，字母开头，最多 9 位"
+
+msgid "a-z 0-9, starts with a letter, at most 15"
+msgstr "a-z 0-9，字母开头，最多 15 位"
+
+msgid "a-z 0-9, starts with a letter, at most 9"
+msgstr "a-z 0-9，字母开头，最多 9 位"
+
+msgid "confdir of that dnsmasq, for the domain rules"
+msgstr "该 dnsmasq 的 confdir，域名规则写在这里"
+
+msgctxt "shadowsocks validation"
+msgid "non-empty value"
+msgstr "非空值"
+
+msgctxt "shadowsocks status"
+msgid "none"
+msgstr "无"
+
+msgid "not listening"
+msgstr "未监听"
+
+msgid "user name"
+msgstr "用户名"

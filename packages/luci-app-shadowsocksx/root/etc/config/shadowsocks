@@ -1,0 +1,14 @@
+
+config general
+	option enabled '0'
+	option startup_delay '0'
+	option default_profile 'default'
+	option ipv4 '1'
+	option ipv6 '1'
+	option self_proxy 'default'
+	option resolv_file '/tmp/resolv.conf.d/resolv.conf.auto'
+
+config profile
+	option enable '1'
+	option name 'default'
+	option dnsmasq_dir '/tmp/dnsmasq.d'

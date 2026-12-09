@@ -1,0 +1,1073 @@
+#!/bin/sh
+#
+# nftables backend of ss-rules for luci-app-shadowsocksx (multi-zone).
+#
+# Reads the backend-neutral zone file written by /etc/init.d/shadowsocks
+# (see usage) and builds `table ip ss_rules` / `table ip6 ss_rules` with
+# the same sets and chains for the families listed by `family`; the others
+# keep only step 0 (fronts) and the DNS redirect. Both families use the
+# same decision order; the iptables backend must implement it too:
+#
+#   0. destination is a server behind a front zone      -> that zone
+#      (`via <server_ip> <zone>`; router traffic too, whatever `self`)
+#   1. destination is reserved, a server IP, or local   -> direct
+#      (UDP: also replies of inbound flows, e.g. WireGuard / port forwards)
+#   2. input interface not in `iface` (if given)        -> direct
+#      IPv6: input interface not in `iface6`, or the destination is
+#      routed out one of them (another LAN prefix)      -> direct
+#   3. source assigned by `lan <cidr|mac> <profile>`    -> that profile,
+#      otherwise the `default` profile; router traffic: socket owner
+#      assigned by `user <name> <profile>`, otherwise the `self` one;
+#      then inside the profile:
+#   4. pass 1: destination in a temp set of the profile's domain zones,
+#      in order                                        -> that zone
+#      (<profile>_<zone>_dns, filled by dnsmasq; refreshed by traffic,
+#      expires after 24h idle)
+#   5. pass 2: the profile's zones in order; inside a zone its IP rules
+#      in order (match / inverse / deny, as dnsmultizone's ipList)
+#   6. nothing matched                                  -> direct
+#
+# Set names: <ipset>_s (IP set), <profile>_<zone>_dns (temp set),
+# <profile>_lan / <profile>_mac (assigned hosts), <zone>_via (servers
+# behind the zone); ss_sp is built in.
+#
+# "That zone" means REDIRECT / TPROXY (TCP) or TPROXY (UDP) to the zone's
+# port, reject (TCP RST / ICMP port-unreachable), drop, or direct (`-`).
+#
+# Each IP set holds one family and acts in that family's table only; a
+# zone without rules of a family in a profile skips it there. LAN hosts
+# have public IPv6 addresses, so IPv6 takes only traffic from the LAN (no
+# VPN); router traffic to the LAN (output interface in `iface6`) stays
+# direct.
+#
+# DNS: queries of a profile's hosts to a local address on port 53 are
+# redirected to the profile's DNS redirect port (`profile <name> <port>`); the
+# default profile has none, so all other hosts and the router itself stay
+# on the dnsmasq on port 53. Same scope as step 2, every family with a
+# table. Queries of an assigned user's processes go the same way.
+#
+# When all TCP zones are REDIRECT/direct, TCP is classified once per
+# connection in nat hooks. When any TCP zone uses TPROXY, reject or drop,
+# TCP uses the same first-packet mangle classification + ct mark cache as
+# UDP (bits 16-31: zone index << 24 | generation << 16); REDIRECT zones
+# then dispatch in nat via a single ct mark vmap without re-classifying.
+# The generation changes on every load, so flows cached by an older
+# ruleset are re-classified. Counters in <p>_out_<zone> count flows.
+#
+# Mark bit layout: meta mark bit 0 (0x1) is used for TPROXY loopback;
+# `mark` directives match caller-supplied SO_MARK bits (e.g. 0x00ff0000)
+# in OUTPUT without clearing them, since initial route lookup happens
+# before mangle OUTPUT and those bits are already reserved. ct mark uses
+# bits 16-31 (0xffff0000).
+
+TABLE=ss_rules
+TEMP_TIMEOUT=24h
+MARK=0x1
+RT_TABLE=100
+CT_MASK=0xffff0000
+CT_KEEP=0x0000ffff
+GEN_FILE=/var/run/ss-rules.gen
+
+usage() {
+	cat <<-EOF
+		Usage: ss-rules -c <zone_file> [-n] | -f | -m <profile> <zone> <4|6|46>
+
+		    -c <zone_file>   build rules from zone file
+		    -n               dry run: print and check the ruleset only
+		    -f               flush rules
+		    -m <profile> <zone> <fam>
+		                     dnsmasq option and sets for the temp sets
+
+		Zone file (one directive per line, order matters):
+		    family [4] [6]
+		    server_ip <ip> ...
+		    iface <ifname> ...
+		    iface6 <ifname> ...
+		    zone <name> tcp=<port|tproxy:port|-|reject|drop> udp=<port|-|reject|drop>
+		    ipset <name> 4|6 <file>
+		    profile <name> <redirect_port|-|reject|drop> [<zone> ...]
+		    domain_zones <profile> <zone> ...
+		    rule <profile> <zone> match|inverse|deny <ipset>
+		    lan <ip/cidr|mac> <profile>
+		    user <name> <profile>
+		    via <server_ip> <zone>
+		    mark <val>/<mask> <zone|-> <tcp|udp> <dst_ip|-> <dport|->
+		    default <profile>
+		    self none|default|profile <profile>
+	EOF
+	exit $1
+}
+
+loger() {
+	logger -st "ss-rules[$$]" -p"$1" "$2"
+}
+
+die() {
+	loger 3 "$1"
+	exit 1
+}
+
+# Policy routing that loops marked UDP back for TPROXY.
+set_route() { # 4|6 on|off
+	if [ $2 = on ]; then
+		ip -$1 rule show | grep -q "fwmark $MARK/$MARK lookup $RT_TABLE" || \
+			ip -$1 rule add fwmark $MARK/$MARK lookup $RT_TABLE
+		ip -$1 route replace local default dev lo table $RT_TABLE
+	else
+		ip -$1 rule del fwmark $MARK/$MARK lookup $RT_TABLE 2>/dev/null
+		ip -$1 route del local default dev lo table $RT_TABLE 2>/dev/null
+	fi
+}
+
+has_ipv6() {
+	[ -d /proc/sys/net/ipv6 ]
+}
+
+flush_rules() {
+	nft delete table ip $TABLE 2>/dev/null
+	set_route 4 off
+	if has_ipv6; then
+		nft delete table ip6 $TABLE 2>/dev/null
+		set_route 6 off
+	fi
+	return 0
+}
+
+# First entry of a list file that belongs to the other family, as "N: entry".
+file_wrong_family() { # file 4|6
+	sed -e 's/#.*//' -e 's/[[:space:]]//g' "$1" | awk -v fam=$2 \
+		'$0 != "" && ((fam == 4) == ($0 ~ /:/)) { print NR ": " $0; exit }'
+}
+
+# Entries of a list file as "a,b,c".
+file_elements() {
+	sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$1" | tr '\n' ',' | sed 's/,$//'
+}
+
+special_elements() {
+	if [ $FAM = 4 ]; then
+		echo "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.31.196.0/24,192.52.193.0/24,192.88.99.0/24,192.168.0.0/16,192.175.48.0/24,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,255.255.255.255/32"
+	else
+		echo "::/127,::ffff:0:0/96,64:ff9b:1::/48,100::/64,2001:db8::/32,fc00::/7,fe80::/10,ff00::/8"
+	fi
+	for ip in $SERVER_IPS; do
+		is_fam $ip && echo ",$ip"
+	done
+}
+
+# ---- parse zone file -------------------------------------------------------
+
+ZONES=""          # zone names (library; order only fixes ct mark codes)
+PROFILES=""       # profile names in file order (host matching order)
+IPSETS=""
+SERVER_IPS=""
+IFACES=""
+IFACES6=""
+FAMS=
+DEFAULT=
+SELF=default      # none | default | profile:<name>
+RULES=""          # "profile|zone|type|ipset|family" per line, in order
+MARKS=""          # "val|mask|zone|proto|dst|dport|fam" per line
+HAS_VIA6=
+HAS_MARK6=
+HAS_DNS=          # some host is redirected off port 53
+HAS_DNS_OUT=      # some user is redirected off port 53
+HAS_DNS_BLK=      # some host is rejected/dropped on port 53
+HAS_DNS_BLK_OUT=  # some user is rejected/dropped on port 53
+USERS=            # some user is assigned
+
+in_list() { # word list...
+	local w=$1
+	shift
+	case " $* " in *" $w "*) return 0 ;; esac
+	return 1
+}
+
+zone_get() { # zone key
+	eval "echo \"\$Z_${1}_${2}\""
+}
+
+prof_get() { # profile key
+	eval "echo \"\$P_${1}_${2}\""
+}
+
+# Whether an address belongs to the current family.
+is_fam() {
+	case "$1" in *:*) [ $FAM = 6 ] ;; *) [ $FAM = 4 ] ;; esac
+}
+
+# Per-family settings: address syntax, and whether the family is listed
+# by `family` (FULL) or keeps fronts and the DNS redirect only. Zone key
+# via and profile key lan hold "<ip>,..." of the current family.
+use_family() { # 4|6
+	FAM=$1
+	if [ $1 = 4 ]; then
+		F=ip; ADDR=ipv4_addr; ICMP_REJECT="icmp type port-unreachable"
+	else
+		F=ip6; ADDR=ipv6_addr; ICMP_REJECT="icmpv6 type port-unreachable"
+	fi
+	case "$FAMS" in *$1*) FULL=1; SELF_F=$SELF ;; *) FULL=; SELF_F=none ;; esac
+	local z p
+	for z in $ZONES; do
+		eval "Z_${z}_via=\$Z_${z}_via$1"
+	done
+	for p in $PROFILES; do
+		eval "P_${p}_lan=\$P_${p}_lan$1"
+	done
+	HAS_MARK=
+	local _v _m _z _mp _d _dp _f
+	while IFS='|' read -r _v _m _z _mp _d _dp _f; do
+		[ -n "$_v" ] || continue
+		case "$_f" in *$1*) HAS_MARK=1; break ;; esac
+	done <<-EOF
+		$MARKS
+	EOF
+}
+
+parse_zone_file() {
+	local line_no=0 kw a b c d rest name val n fam wrong z
+	while read -r kw a b c d rest; do
+		line_no=$((line_no + 1))
+		case "$kw" in
+			''|'#'*) continue ;;
+			server_ip) SERVER_IPS="$SERVER_IPS $a $b $c $d $rest" ;;
+			family)
+				for n in $a $b; do
+					case "$n" in 4|6) FAMS="$FAMS$n" ;; *) die "line $line_no: bad family '$n'" ;; esac
+				done
+				;;
+			iface) IFACES="$IFACES $a $b $c $d $rest" ;;
+			iface6) IFACES6="$IFACES6 $a $b $c $d $rest" ;;
+			self)
+				case "$a" in
+					none|default) SELF=$a ;;
+					profile) SELF="profile:$b" ;;
+					*) die "line $line_no: bad self '$a'" ;;
+				esac
+				;;
+			default) DEFAULT=$a ;;
+			zone)
+				echo "$a" | grep -qE '^[a-z][a-z0-9_]{0,8}$' || die "line $line_no: bad zone name '$a'"
+				in_list "$a" $ZONES && die "line $line_no: duplicate zone '$a'"
+				ZONES="$ZONES $a"
+				eval "Z_${a}_tcp=- Z_${a}_udp=- Z_${a}_via4= Z_${a}_via6="
+				for kv in $b $c; do
+					name=${kv%%=*}; val=${kv#*=}
+					case "$name" in
+						tcp)
+							case "$val" in
+								-|reject|drop) ;;
+								tproxy:*) echo "${val#tproxy:}" | grep -qE '^[0-9]{1,5}$' || die "line $line_no: bad tcp port '$val'" ;;
+								*) echo "$val" | grep -qE '^[0-9]{1,5}$' || die "line $line_no: bad tcp port '$val'" ;;
+							esac
+							;;
+						udp)
+							case "$val" in
+								-|reject|drop) ;;
+								*) echo "$val" | grep -qE '^[0-9]{1,5}$' || die "line $line_no: bad udp port '$val'" ;;
+							esac
+							;;
+						*) die "line $line_no: unknown zone option '$kv'" ;;
+					esac
+					eval "Z_${a}_${name}=\$val"
+				done
+				;;
+			ipset)
+				echo "$a" | grep -qE '^[a-z][a-z0-9]{0,14}$' || die "line $line_no: bad ipset name '$a'"
+				in_list "$a" $IPSETS && die "line $line_no: duplicate ipset '$a'"
+				case "$b" in 4|6) ;; *) die "line $line_no: bad ipset family '$b'" ;; esac
+				[ -f "$c" ] || die "line $line_no: file not found '$c'"
+				wrong=$(file_wrong_family "$c" $b)
+				[ -z "$wrong" ] || die "$c is not IPv$b, line $wrong"
+				IPSETS="$IPSETS $a"
+				eval "S_${a}_fam=\$b S_${a}_file=\$c"
+				;;
+			profile)
+				echo "$a" | grep -qE '^[a-z][a-z0-9]{0,8}$' || die "line $line_no: bad profile name '$a'"
+				in_list "$a" $PROFILES && die "line $line_no: duplicate profile '$a'"
+				case "$b" in
+					-|reject|drop) ;;
+					*) echo "$b" | grep -qE '^[0-9]{1,5}$' || die "line $line_no: bad redirect port '$b'" ;;
+				esac
+				n=
+				for z in $c $d $rest; do
+					in_list "$z" $ZONES || die "line $line_no: unknown zone '$z'"
+					in_list "$z" $n && die "line $line_no: zone '$z' listed twice"
+					n="$n $z"
+					eval "R_${a}_${z}_4=0 R_${a}_${z}_6=0"
+				done
+				PROFILES="$PROFILES $a"
+				eval "P_${a}_dns=\$b P_${a}_zones=\$n P_${a}_dzones= P_${a}_lan4= P_${a}_lan6= P_${a}_mac= P_${a}_user="
+				;;
+			domain_zones)
+				in_list "$a" $PROFILES || die "line $line_no: domain zones for unknown profile '$a'"
+				n=
+				for z in $b $c $d $rest; do
+					in_list "$z" $ZONES || die "line $line_no: unknown zone '$z'"
+					in_list "$z" $n && die "line $line_no: zone '$z' listed twice"
+					n="$n $z"
+				done
+				eval "P_${a}_dzones=\$n"
+				;;
+			rule)
+				in_list "$a" $PROFILES || die "line $line_no: rule for unknown profile '$a'"
+				in_list "$b" $(prof_get $a zones) || die "line $line_no: zone '$b' not in profile '$a'"
+				case "$c" in match|inverse|deny) ;; *) die "line $line_no: bad rule type '$c'" ;; esac
+				in_list "$d" $IPSETS || die "line $line_no: unknown ipset '$d'"
+				eval "fam=\$S_${d}_fam"
+				eval "R_${a}_${b}_$fam=\$((R_${a}_${b}_$fam + 1))"
+				RULES="$RULES
+$a|$b|$c|$d|$fam"
+				;;
+			lan)
+				in_list "$b" $PROFILES || die "line $line_no: lan host for unknown profile '$b'"
+				if echo "$a" | grep -qE '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'; then
+					n=mac
+				else
+					case "$a" in *:*) n=lan6 ;; *) n=lan4 ;; esac
+				fi
+				eval "P_${b}_$n=\"\$P_${b}_$n,$a\""
+				;;
+			user)
+				echo "$a" | grep -qE '^[a-z_][a-z0-9_-]{0,31}$' || die "line $line_no: bad user name '$a'"
+				in_list "$b" $PROFILES || die "line $line_no: user for unknown profile '$b'"
+				eval "P_${b}_user=\"\$P_${b}_user $a\""
+				USERS=1
+				;;
+			via)
+				in_list "$b" $ZONES || die "line $line_no: via for unknown zone '$b'"
+				case "$a" in *:*) n=6; HAS_VIA6=1 ;; *) n=4 ;; esac
+				eval "Z_${b}_via$n=\"\$Z_${b}_via$n,$a\""
+				;;
+			mark)
+				case "$a" in */*) ;; *) die "line $line_no: bad mark '$a' (want val/mask)" ;; esac
+				name=${a%/*}; val=${a#*/}
+				echo "$name" | grep -qE '^(0x[0-9a-fA-F]+|[0-9]+)$' || die "line $line_no: bad mark value '$name'"
+				echo "$val" | grep -qE '^(0x[0-9a-fA-F]+|[0-9]+)$' || die "line $line_no: bad mark mask '$val'"
+				[ $((val)) -ne 0 ] || die "line $line_no: zero mark mask"
+				[ "$b" = - ] || in_list "$b" $ZONES || die "line $line_no: mark for unknown zone '$b'"
+				case "$c" in tcp|udp) ;; *) die "line $line_no: bad mark proto '$c'" ;; esac
+				case "$d" in -|"") d=-; fam=46 ;; *:*) fam=6; HAS_MARK6=1 ;; *) fam=4 ;; esac
+				[ -z "$rest" ] && rest=-
+				[ "$rest" = - ] || echo "$rest" | grep -qE '^[0-9]{1,5}$' || die "line $line_no: bad mark dport '$rest'"
+				MARKS="$MARKS
+$name|$val|$b|$c|$d|$rest|$fam"
+				;;
+			*) die "line $line_no: unknown directive '$kw'" ;;
+		esac
+	done < "$1"
+
+	[ $(echo $ZONES | wc -w) -le 254 ] || die "too many zones (max 254)"
+	[ -n "$DEFAULT" ] || die "no default profile"
+	in_list "$DEFAULT" $PROFILES || die "default: unknown profile '$DEFAULT'"
+	case "$SELF" in
+		default) SELF="profile:$DEFAULT" ;;
+		profile:*) in_list "${SELF#profile:}" $PROFILES || die "self: unknown profile '${SELF#profile:}'" ;;
+	esac
+	[ "$(prof_get $DEFAULT dns)" = - ] || die "default profile '$DEFAULT': must not redirect DNS"
+	case "$SELF" in profile:*)
+		[ "$(prof_get ${SELF#profile:} dns)" = - ] || die "self profile '${SELF#profile:}': must not redirect DNS"
+	esac
+	# the DNS redirect/block only when some host or user uses it
+	for z in $PROFILES; do
+		val=$(prof_get $z dns)
+		case "$val" in
+			-) continue ;;
+			reject|drop)
+				[ -n "$(prof_get $z lan4)$(prof_get $z lan6)$(prof_get $z mac)" ] && HAS_DNS_BLK=1
+				[ -n "$(prof_get $z user)" ] && HAS_DNS_BLK_OUT=1
+				;;
+			*)
+				[ -n "$(prof_get $z lan4)$(prof_get $z lan6)$(prof_get $z mac)" ] && HAS_DNS=1
+				[ -n "$(prof_get $z user)" ] && HAS_DNS_OUT=1
+				;;
+		esac
+	done
+}
+
+# ---- ruleset ---------------------------------------------------------------
+
+# IP sets of the current family that rules use.
+used_ipsets() {
+	echo "$RULES" | while IFS='|' read -r rp rz type ipset fam; do
+		[ "$fam" = $FAM ] && echo "$ipset"
+	done | sort -u
+}
+
+gen_sets() {
+	local z p l lan mac via elems
+
+	echo "	set ss_sp { type $ADDR; flags interval; auto-merge; elements = { $(special_elements | tr -d '\n') } }"
+
+	for z in $ZONES; do
+		via=$(zone_get $z via)
+		[ -n "$via" ] && echo "	set ${z}_via { type $ADDR; flags interval; auto-merge; elements = { ${via#,} } }"
+	done
+
+	for p in $PROFILES; do
+		lan=$(prof_get $p lan)
+		[ -n "$lan" ] && echo "	set ${p}_lan { type $ADDR; flags interval; auto-merge; elements = { ${lan#,} } }"
+		mac=$(prof_get $p mac)
+		[ -n "$mac" ] && echo "	set ${p}_mac { type ether_addr; elements = { ${mac#,} } }"
+	done
+
+	[ -n "$FULL" ] || return 0
+
+	for l in $(used_ipsets); do
+		elems=$(file_elements "$(eval echo \"\$S_${l}_file\")")
+		echo "	set ${l}_s { type $ADDR; flags interval; auto-merge;"
+		[ -n "$elems" ] && echo "		elements = { $elems }"
+		echo "	}"
+	done
+
+	for p in $PROFILES; do
+		for z in $(prof_get $p dzones); do
+			echo "	set ${p}_${z}_dns { type $ADDR; flags timeout, dynamic; timeout $TEMP_TIMEOUT; }"
+		done
+	done
+}
+
+has_rules() { # profile zone
+	[ "$(eval echo \$R_${1}_${2}_$FAM)" -gt 0 ]
+}
+
+# Rules of the current family inside one profile's zone chain.
+gen_zone_rules() { # prefix profile zone
+	local x=$1 p=$2 z=$3 rp rz type ipset fam
+	echo "$RULES" | while IFS='|' read -r rp rz type ipset fam; do
+		[ "$rp" = "$p" ] && [ "$rz" = "$z" ] && [ "$fam" = $FAM ] || continue
+		case "$type" in
+			match)   echo "		$F daddr @${ipset}_s goto ${x}_out_$z" ;;
+			inverse) echo "		$F daddr != @${ipset}_s goto ${x}_out_$z" ;;
+			deny)    echo "		$F daddr @${ipset}_s return" ;;
+		esac
+	done
+}
+
+# Profile chains <x>_pf_<profile> (passes 1 and 2, then $3 for "direct")
+# and <x>_z_<profile>_<zone>. The caller supplies <x>_out_<zone>.
+gen_profile() { # prefix profile miss_verdict
+	local x=$1 p=$2 z
+	echo "	chain ${x}_pf_$p {"
+	for z in $(prof_get $p dzones); do
+		echo "		$F daddr @${p}_${z}_dns update @${p}_${z}_dns { $F daddr } goto ${x}_out_$z"
+	done
+	for z in $(prof_get $p zones); do
+		has_rules $p $z && echo "		jump ${x}_z_${p}_$z"
+	done
+	echo "		$3"
+	echo "	}"
+	for z in $(prof_get $p zones); do
+		has_rules $p $z || continue
+		echo "	chain ${x}_z_${p}_$z {"
+		gen_zone_rules $x $p $z
+		echo "	}"
+	done
+}
+
+# Profiles that traffic can reach: the default one, the self one, and
+# those with hosts or users.
+used_profiles() {
+	local p
+	for p in $PROFILES; do
+		[ "$p" = "$DEFAULT" ] || [ "profile:$p" = "$SELF" ] || \
+			[ -n "$(prof_get $p lan4)$(prof_get $p lan6)$(prof_get $p mac)$(prof_get $p user)" ] && echo $p
+	done
+}
+
+gen_classifier() { # prefix miss_verdict
+	local p
+	for p in $(used_profiles); do
+		gen_profile $1 $p "$2"
+	done
+}
+
+gen_out_chains() { # prefix proto kind(nat|pre|mark)
+	local p=$1 proto=$2 kind=$3 z val tport
+	for z in $ZONES; do
+		val=$(zone_get $z $proto)
+		echo "	chain ${p}_out_$z {"
+		[ "$kind" != nat ] && echo "		ct mark set ct mark and $CT_KEEP or $(zone_code $z)"
+		if [ "$kind" = nat ]; then
+			case "$val" in
+				-) echo "		counter accept" ;;
+				*) echo "		meta l4proto tcp counter redirect to :$val" ;;
+			esac
+		else
+			tport=
+			case "$proto:$val" in
+				tcp:tproxy:*) tport=${val#tproxy:} ;;
+				udp:[-a-z]*) ;;
+				udp:*) tport=$val ;;
+			esac
+			if [ "$val" = drop ]; then
+				echo "		counter drop"
+			elif [ -n "$tport" ]; then
+				if [ "$kind" = pre ]; then
+					echo "		counter meta l4proto $proto tproxy to :$tport meta mark set meta mark or $MARK accept"
+				else
+					echo "		counter meta mark set meta mark or $MARK accept"
+				fi
+			else
+				echo "		counter accept"
+			fi
+		fi
+		echo "	}"
+	done
+}
+
+# Servers behind a front zone go to that zone.
+gen_via() { # prefix
+	local z
+	for z in $ZONES; do
+		[ -n "$(zone_get $z via)" ] && echo "		$F daddr @${z}_via goto $1_out_$z"
+	done
+}
+
+# Locally marked sockets (SO_MARK) steered to a specific zone.
+gen_mark() { # prefix proto [nat]
+	local p=$1 proto=$2 nat=$3 val mask z mp dst dport fam cond target
+	echo "$MARKS" | while IFS='|' read -r val mask z mp dst dport fam; do
+		[ -n "$val" ] && [ "$mp" = "$proto" ] || continue
+		case "$fam" in *$FAM*) ;; *) continue ;; esac
+		cond="meta mark and $mask == $val"
+		[ "$dst" != - ] && cond="$cond $F daddr $dst"
+		[ "$dport" != - ] && cond="$cond $proto dport $dport"
+		if [ "$z" = - ]; then
+			[ -n "$nat" ] && target="accept" || target="goto ${proto}_none"
+		else
+			target="goto ${p}_out_$z"
+		fi
+		echo "		$cond $target"
+	done
+}
+
+if_set() { # ifname ...
+	local i s=""
+	for i in "$@"; do s="$s\"$i\", "; done
+	echo "{ ${s%, } }"
+}
+
+# Router traffic to the LAN (IPv6: LAN addresses are not in ss_sp).
+gen_self_lan() { # miss_verdict
+	[ $FAM = 6 ] && echo "		oifname $(if_set $IFACES6) $1"
+}
+
+# Input interfaces outside the LAN scope of step 2.
+gen_iface_scope() { # miss_verdict
+	if [ $FAM = 4 ]; then
+		[ -n "$IFACES" ] && echo "		iifname != $(if_set $IFACES) $1"
+	else
+		echo "		iifname != $(if_set $IFACES6) $1"
+	fi
+}
+
+# Source of a profile's hosts, as rule prefixes.
+gen_host_match() { # profile
+	[ -n "$(prof_get $1 lan)" ] && echo "$F saddr @${1}_lan"
+	[ -n "$(prof_get $1 mac)" ] && echo "ether saddr @${1}_mac"
+}
+
+# Prerouting decision after the proto check; $2 is the verdict for "direct".
+gen_pre_entry() { # prefix miss_verdict
+	local x=$1 miss=$2 p m
+	gen_via $x
+	[ -n "$FULL" ] || return 0
+	echo "		$F daddr @ss_sp $miss"
+	echo "		fib daddr type local $miss"
+	gen_iface_scope "$miss"
+	[ $FAM = 6 ] && echo "		fib daddr oifname $(if_set $IFACES6) $miss"
+	for p in $PROFILES; do
+		gen_host_match $p | while read -r m; do
+			echo "		$m goto ${x}_pf_$p"
+		done
+	done
+	echo "		goto ${x}_pf_$DEFAULT"
+}
+
+# Queries to a local address on port 53 go to the DNS redirect port of the
+# source's profile; hosts of profiles without one stay on port 53.
+gen_dns_redirect() {
+	local p m port
+	echo "	chain dns_pre {"
+	echo "		type nat hook prerouting priority dstnat - 5; policy accept;"
+	echo "		meta l4proto != { tcp, udp } return"
+	echo "		th dport != 53 return"
+	echo "		fib daddr type != local return"
+	gen_iface_scope return
+	for p in $PROFILES; do
+		port=$(prof_get $p dns)
+		gen_host_match $p | while read -r m; do
+			case "$port" in
+				-|reject|drop) echo "		$m return" ;;
+				*)
+					echo "		$m udp dport 53 redirect to :$port"
+					echo "		$m tcp dport 53 redirect to :$port"
+					;;
+			esac
+		done
+	done
+	echo "	}"
+}
+
+gen_dns_block_in() {
+	local p m act
+	echo "	chain dns_block_in {"
+	echo "		type filter hook input priority filter - 5; policy accept;"
+	echo "		meta l4proto != { tcp, udp } return"
+	echo "		th dport != 53 return"
+	echo "		fib daddr type != local return"
+	gen_iface_scope return
+	for p in $PROFILES; do
+		act=$(prof_get $p dns)
+		gen_host_match $p | while read -r m; do
+			case "$act" in
+				drop) echo "		$m drop" ;;
+				reject)
+					echo "		$m udp dport 53 reject with $ICMP_REJECT"
+					echo "		$m tcp dport 53 reject with tcp reset"
+					;;
+				*) echo "		$m return" ;;
+			esac
+		done
+	done
+	echo "	}"
+}
+
+# ct mark code of a zone (index in zone order) or of "direct".
+zone_code() { # zone|none
+	local i=0 z
+	if [ "$1" != none ]; then
+		for z in $ZONES; do
+			i=$((i + 1))
+			[ "$z" = "$1" ] && break
+		done
+	else
+		i=255
+	fi
+	printf '0x%02x%02x0000' $i $GEN
+}
+
+# Cached mangle decision: one vmap lookup on ct mark. Direct/reject/redirect
+# zones accept right in the map; drop zones drop; tproxy zones go to
+# <p>_hit_<zone> (the mark is already recorded, counters count flows).
+gen_ct_cache() { # prefix proto
+	local p=$1 proto=$2 z val m=""
+	for z in $ZONES; do
+		val=$(zone_get $z $proto)
+		if [ "$val" = drop ]; then
+			m="$m$(zone_code $z) : drop, "
+		elif [ "$proto" = tcp ]; then
+			case "$val" in
+				tproxy:*) m="$m$(zone_code $z) : goto ${p}_hit_$z, " ;;
+				*) m="$m$(zone_code $z) : accept, " ;;
+			esac
+		else
+			case "$val" in
+				-|reject) m="$m$(zone_code $z) : accept, " ;;
+				*) m="$m$(zone_code $z) : goto ${p}_hit_$z, " ;;
+			esac
+		fi
+	done
+	echo "		ct mark and $CT_MASK vmap { $m$(zone_code none) : accept }"
+}
+
+gen_hit_chains() { # prefix proto kind(pre|mark)
+	local p=$1 proto=$2 kind=$3 z val tport
+	for z in $ZONES; do
+		val=$(zone_get $z $proto)
+		tport=
+		case "$proto:$val" in
+			tcp:tproxy:*) tport=${val#tproxy:} ;;
+			udp:[-a-z]*) ;;
+			udp:*) tport=$val ;;
+		esac
+		[ -n "$tport" ] || continue
+		echo "	chain ${p}_hit_$z {"
+		if [ "$kind" = pre ]; then
+			echo "		meta l4proto $proto tproxy to :$tport meta mark set meta mark or $MARK accept"
+		else
+			echo "		meta mark set meta mark or $MARK accept"
+		fi
+		echo "	}"
+	done
+}
+
+# Self (OUTPUT) policy target: the self profile.
+gen_self_target() { # prefix
+	echo "		goto $1_pf_${SELF_F#profile:}"
+}
+
+# Router traffic is classified: by the self profile or by user.
+has_self() {
+	[ "$SELF_F" != none ] || { [ -n "$FULL" ] && [ -n "$USERS" ]; }
+}
+
+# Router traffic of the assigned users, to their profiles.
+gen_users() { # prefix
+	local p u
+	[ -n "$FULL" ] || return 0
+	for p in $PROFILES; do
+		for u in $(prof_get $p user); do
+			echo "		meta skuid \"$u\" goto $1_pf_$p"
+		done
+	done
+}
+
+# Profiles router UDP can reach: the self one and those with users.
+self_profiles() {
+	local p
+	for p in $PROFILES; do
+		[ "profile:$p" = "$SELF_F" ] || { [ -n "$FULL" ] && [ -n "$(prof_get $p user)" ]; } && echo $p
+	done
+}
+
+# Queries of users' processes to a local address on port 53 go to the DNS
+# redirect port of their profile, on the address they were sent to: a
+# redirect to 127.0.0.1 could not answer a query sent to a LAN address.
+gen_dns_out() {
+	local p u port
+	echo "	chain dns_out {"
+	echo "		type nat hook output priority -105; policy accept;"
+	echo "		meta l4proto != { tcp, udp } return"
+	echo "		th dport != 53 return"
+	echo "		fib daddr type != local return"
+	for p in $PROFILES; do
+		port=$(prof_get $p dns)
+		case "$port" in -|reject|drop) continue ;; esac
+		for u in $(prof_get $p user); do
+			echo "		meta skuid \"$u\" udp dport 53 dnat to :$port"
+			echo "		meta skuid \"$u\" tcp dport 53 dnat to :$port"
+		done
+	done
+	echo "	}"
+}
+
+gen_dns_block_out() {
+	local p u act
+	echo "	chain dns_block_out {"
+	echo "		type filter hook output priority filter - 5; policy accept;"
+	echo "		meta l4proto != { tcp, udp } return"
+	echo "		th dport != 53 return"
+	echo "		fib daddr type != local return"
+	for p in $PROFILES; do
+		act=$(prof_get $p dns)
+		case "$act" in reject|drop) ;; *) continue ;; esac
+		for u in $(prof_get $p user); do
+			if [ "$act" = drop ]; then
+				echo "		meta skuid \"$u\" drop"
+			else
+				echo "		meta skuid \"$u\" udp dport 53 reject with $ICMP_REJECT"
+				echo "		meta skuid \"$u\" tcp dport 53 reject with tcp reset"
+			fi
+		done
+	done
+	echo "	}"
+}
+
+has_tcp_tproxy() {
+	local z
+	for z in $ZONES; do
+		case "$(zone_get $z tcp)" in tproxy:*) return 0 ;; esac
+	done
+	return 1
+}
+
+has_tcp_mangle() {
+	local z
+	for z in $ZONES; do
+		case "$(zone_get $z tcp)" in tproxy:*|reject|drop) return 0 ;; esac
+	done
+	return 1
+}
+
+has_tcp_redirect() {
+	local z
+	for z in $ZONES; do
+		case "$(zone_get $z tcp)" in -|reject|drop|tproxy:*) ;; *) return 0 ;; esac
+	done
+	return 1
+}
+
+has_udp_tproxy() {
+	local z
+	for z in $ZONES; do
+		case "$(zone_get $z udp)" in -|reject|drop) ;; *) return 0 ;; esac
+	done
+	return 1
+}
+
+has_udp_rules() {
+	local z
+	for z in $ZONES; do
+		[ "$(zone_get $z udp)" = - ] || return 0
+	done
+	return 1
+}
+
+has_reject() {
+	local z
+	for z in $ZONES; do
+		[ "$(zone_get $z tcp)" = reject ] || [ "$(zone_get $z udp)" = reject ] && return 0
+	done
+	return 1
+}
+
+has_tproxy() {
+	has_tcp_tproxy || has_udp_tproxy
+}
+
+has_via() {
+	local z
+	for z in $ZONES; do
+		[ -n "$(zone_get $z via)" ] && return 0
+	done
+	return 1
+}
+
+has_mark() {
+	[ -n "$HAS_MARK" ]
+}
+
+# Symmetric mangle classification + ct mark cache for one protocol (tcp|udp).
+# $2 is the OUTPUT prefix (to|uo).
+gen_mangle_proto() { # proto out_prefix
+	local proto=$1 op=$2 p
+	[ -n "$FULL" ] && gen_classifier $proto "goto ${proto}_none"
+	gen_out_chains $proto $proto pre
+	gen_hit_chains $proto $proto pre
+	echo "	chain ${proto}_none {"
+	echo "		ct mark set ct mark and $CT_KEEP or $(zone_code none)"
+	echo "		accept"
+	echo "	}"
+	echo "	chain ${proto}_decide {"
+	gen_pre_entry $proto "goto ${proto}_none"
+	echo "		goto ${proto}_none"
+	echo "	}"
+	echo "	chain ${proto}_pre {"
+	echo "		type filter hook prerouting priority mangle; policy accept;"
+	echo "		meta l4proto != $proto return"
+	echo "		ct direction reply return"
+	if has_self || has_via || has_mark; then
+		echo "		iifname \"lo\" meta mark and $MARK == $MARK goto ${proto}_self"
+	fi
+	gen_ct_cache $proto $proto
+	echo "		goto ${proto}_decide"
+	echo "	}"
+	if has_self || has_via || has_mark; then
+		# looped-back self traffic: OUTPUT already cached the zone
+		echo "	chain ${proto}_self {"
+		gen_ct_cache $proto $proto
+		gen_via $proto
+		if [ "$SELF_F" != none ]; then
+			echo "		$F daddr @ss_sp return"
+			gen_self_target $proto
+		fi
+		echo "	}"
+		for p in $(self_profiles); do
+			gen_profile $op $p "goto ${proto}_none"
+		done
+		gen_out_chains $op $proto mark
+		gen_hit_chains $op $proto mark
+		echo "	chain ${proto}_output {"
+		echo "		type route hook output priority mangle; policy accept;"
+		echo "		meta l4proto != $proto return"
+		echo "		ct direction reply return"
+		gen_ct_cache $op $proto
+		gen_via $op
+		gen_mark $op $proto
+		if has_self; then
+			echo "		$F daddr @ss_sp goto ${proto}_none"
+			echo "		fib daddr type local goto ${proto}_none"
+			gen_self_lan "goto ${proto}_none"
+			gen_users $op
+			[ "$SELF_F" != none ] && gen_self_target $op
+		fi
+		echo "		goto ${proto}_none"
+		echo "	}"
+	fi
+}
+
+# NAT dispatch for REDIRECT TCP zones when mangle already classified TCP.
+gen_tcp_nat_dispatch() {
+	local z val m=""
+	for z in $ZONES; do
+		val=$(zone_get $z tcp)
+		case "$val" in -|reject|drop|tproxy:*) continue ;; esac
+		echo "	chain tcp_nat_$z {"
+		echo "		meta l4proto tcp redirect to :$val"
+		echo "	}"
+		m="$m$(zone_code $z) : goto tcp_nat_$z, "
+	done
+	echo "	chain tcp_pre_nat {"
+	echo "		type nat hook prerouting priority dstnat; policy accept;"
+	echo "		meta l4proto != tcp return"
+	echo "		ct mark and $CT_MASK vmap { ${m%, } }"
+	echo "	}"
+	if has_self || has_via || has_mark; then
+		echo "	chain tcp_output_nat {"
+		echo "		type nat hook output priority -100; policy accept;"
+		echo "		meta l4proto != tcp return"
+		echo "		ct mark and $CT_MASK vmap { ${m%, } }"
+		echo "	}"
+	fi
+}
+
+gen_reject_rules() {
+	local z
+	echo "		ct direction reply return"
+	for z in $ZONES; do
+		[ "$(zone_get $z tcp)" = reject ] && \
+			echo "		meta l4proto tcp ct mark and $CT_MASK == $(zone_code $z) reject with tcp reset"
+		[ "$(zone_get $z udp)" = reject ] && \
+			echo "		meta l4proto udp ct mark and $CT_MASK == $(zone_code $z) reject with $ICMP_REJECT"
+	done
+}
+
+gen_reject_chains() {
+	echo "	chain reject_fwd {"
+	echo "		type filter hook forward priority filter - 5; policy accept;"
+	gen_reject_rules
+	echo "	}"
+	if has_self || has_via || has_mark; then
+		echo "	chain reject_out {"
+		echo "		type filter hook output priority filter - 5; policy accept;"
+		gen_reject_rules
+		echo "	}"
+	fi
+}
+
+# One family's table; replaces any existing one in the same transaction
+# (no unprotected gap).
+gen_table() {
+	echo "table $F $TABLE"
+	echo "delete table $F $TABLE"
+	echo "table $F $TABLE {"
+	gen_sets
+
+	[ -n "$HAS_DNS" ] && gen_dns_redirect
+	[ -n "$HAS_DNS_OUT" ] && gen_dns_out
+	[ -n "$HAS_DNS_BLK" ] && gen_dns_block_in
+	[ -n "$HAS_DNS_BLK_OUT" ] && gen_dns_block_out
+
+	if [ -n "$FULL" ] || has_via || has_mark; then
+		if has_tcp_mangle; then
+			gen_mangle_proto tcp to
+			has_tcp_redirect && gen_tcp_nat_dispatch
+		else
+			# Pure REDIRECT/direct TCP: nat prerouting / output only.
+			[ -n "$FULL" ] && gen_classifier tcp return
+			gen_out_chains tcp tcp nat
+			echo "	chain tcp_pre {"
+			echo "		type nat hook prerouting priority dstnat; policy accept;"
+			echo "		meta l4proto != tcp return"
+			gen_pre_entry tcp return
+			echo "	}"
+			# router traffic: front zones apply even with "self none"
+			if has_self || has_via || has_mark; then
+				echo "	chain tcp_output {"
+				echo "		type nat hook output priority -100; policy accept;"
+				echo "		meta l4proto != tcp return"
+				gen_via tcp
+				gen_mark tcp tcp nat
+				if has_self; then
+					echo "		$F daddr @ss_sp return"
+					echo "		fib daddr type local return"
+					gen_self_lan return
+					gen_users tcp
+					[ "$SELF_F" != none ] && gen_self_target tcp
+				fi
+				echo "	}"
+			fi
+		fi
+
+		has_udp_rules && gen_mangle_proto udp uo
+		has_reject && gen_reject_chains
+	fi
+
+	echo "}"
+}
+
+# Whether the current family gets a table: listed, has a front, mark, or
+# redirects DNS.
+need_table() {
+	[ -n "$FULL" ] || has_via || has_mark || [ -n "$HAS_DNS" ] || [ -n "$HAS_DNS_OUT" ] || [ -n "$HAS_DNS_BLK" ] || [ -n "$HAS_DNS_BLK_OUT" ]
+}
+
+gen_ruleset() {
+	local f
+	for f in 4 6; do
+		[ $f = 6 ] && ! has_ipv6 && continue
+		use_family $f
+		if need_table; then
+			gen_table
+		else
+			echo "table $F $TABLE"
+			echo "delete table $F $TABLE"
+		fi
+	done
+}
+
+# ---- main ------------------------------------------------------------------
+
+ZONE_FILE=
+DRY_RUN=
+MPROF=
+while getopts ":c:nfm:h" arg; do
+	case "$arg" in
+		c) ZONE_FILE=$OPTARG ;;
+		n) DRY_RUN=1 ;;
+		f) flush_rules; exit 0 ;;
+		m) MPROF=$OPTARG ;;
+		h) usage 0 ;;
+		*) usage 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
+
+if [ -n "$MPROF" ]; then
+	[ -n "$1" ] || usage 2
+	sets=
+	case "$2" in *4*) sets="4#ip#$TABLE#${MPROF}_${1}_dns" ;; esac
+	case "$2" in *6*) sets="${sets:+$sets,}6#ip6#$TABLE#${MPROF}_${1}_dns" ;; esac
+	[ -z "$sets" ] || echo "nftset $sets"
+	exit 0
+fi
+
+[ -n "$ZONE_FILE" ] || usage 2
+[ -f "$ZONE_FILE" ] || die "zone file not found: $ZONE_FILE"
+command -v nft >/dev/null 2>&1 || die "nft not found"
+
+parse_zone_file "$ZONE_FILE"
+case "$FAMS" in *6*) has_ipv6 || die "family 6 needs kernel IPv6 support" ;; esac
+if has_ipv6 && [ -z "$IFACES6" ]; then
+	case "$FAMS" in *6*) die "no iface6: IPv6 needs the LAN interfaces" ;; esac
+	[ -n "$HAS_DNS$HAS_DNS_BLK" ] && die "no iface6: the IPv6 DNS redirect/block needs the LAN interfaces"
+fi
+[ -n "$HAS_VIA6" ] && ! has_ipv6 && die "IPv6 front needs kernel IPv6 support"
+[ -n "$HAS_MARK6" ] && ! has_ipv6 && die "IPv6 mark needs kernel IPv6 support"
+# new generation per load: invalidates UDP decisions cached by older rules
+GEN=$(( ($(cat $GEN_FILE 2>/dev/null || echo 0) % 255) + 1 ))
+RULESET=$(gen_ruleset)
+
+if [ -n "$DRY_RUN" ]; then
+	echo "$RULESET"
+	echo "$RULESET" | nft -c -f -
+	exit $?
+fi
+
+if ! err=$(echo "$RULESET" | nft -f - 2>&1); then
+	flush_rules
+	die "failed to load ruleset: $(echo "$err" | head -1)"
+fi
+echo $GEN > $GEN_FILE
+
+for f in 4 6; do
+	[ $f = 6 ] && ! has_ipv6 && continue
+	use_family $f
+	route=off
+	{ [ -n "$FULL" ] || has_via || has_mark; } && has_tproxy && route=on
+	set_route $f $route
+done
+
+exit 0

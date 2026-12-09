@@ -1,0 +1,930 @@
+#!/bin/sh /etc/rc.common
+#
+# Copyright (C) 2014-2022 Jian Chang <aa65535@live.com>
+#
+# This is free software, licensed under the GNU General Public License v3.
+# See /LICENSE for more information.
+#
+# Multi-zone transparent proxy. Each enabled zone runs its own TCP / UDP /
+# DNS processes; profiles pick zones, IP rules and domain rules, and hosts
+# (LAN addresses, or users of the router's own processes) pick profiles.
+# Routing is delegated to /usr/bin/ss-rules through the backend-neutral
+# zone file $ZONE_FILE. A profile with a DNS split port runs
+# its own dnsmultizone over its zones; its domain rules become a file in its
+# dnsmasq directory; a rule that blocks a family puts a dnsmultizone filter
+# on its own port in front of the zone DNS. dnsmasq itself is configured by
+# the user (one instance per redirect port).
+#
+# A server given by name is resolved through the WAN DNS (the resolv file)
+# when the service starts; everything after that uses the address. The
+# watcher instance re-resolves the names ($NAMES_FILE) and has procd reload
+# the service when one changes.
+
+START=90
+STOP=15
+USE_PROCD=1
+NAME=shadowsocks
+MTU=1492
+RUN_DIR=/tmp/etc
+ZONE_FILE=$RUN_DIR/$NAME.zones
+DNSMASQ_FILE=$RUN_DIR/$NAME.dnsmasq
+NAMES_FILE=$RUN_DIR/$NAME.names
+NAMES_SH=/usr/share/shadowsocks/names.sh
+# ss-redir and ss-tunnel on "::" listen on both families (one socket each),
+# dnsmultizone on one dual-stack socket: a profile's redirect port may point
+# to a DNS port, which then gets queries redirected from either family.
+BIND=
+DNS_BIND=0.0.0.0
+[ -d /proc/sys/net/ipv6 ] && BIND="-b ::" && DNS_BIND=::
+
+if type extra_command >/dev/null 2>&1; then
+	extra_command "rules" "Reload transparent proxy rules"
+else
+	EXTRA_COMMANDS="rules"
+fi
+
+log_err() {
+	logger -st "$NAME" -p err "$1"
+}
+
+srv_get() { # section option [default]
+	local v
+	config_get v "$1" "$2" "$3"
+	echo "$v"
+}
+
+is_server() {
+	[ -n "$1" ] && [ "$1" != nil ] && [ "$1" != reject ] && [ "$1" != drop ] && [ "$(uci -q get $NAME.$1)" = servers ]
+}
+
+is_exit_action() {
+	case "$1" in nil|reject|drop) return 0 ;; esac
+	return 1
+}
+
+# The WAN resolv file.
+resolv_file() {
+	srv_get general resolv_file /tmp/resolv.conf.d/resolv.conf.auto
+}
+
+# Whether a server is given by name (addr_type ipv4/ipv6: an A/AAAA name).
+is_name() { # server
+	[ "$(srv_get $1 addr_type ip)" != ip ]
+}
+
+# Address a server is reached at: its IP, or its name resolved through the
+# WAN DNS, once per start ("" when it does not resolve).
+server_addr() { # server
+	local a
+	is_name $1 || { srv_get $1 server; return; }
+	eval "a=\$ADDR_$1"
+	if [ -z "$a" ]; then
+		a=$(sh $NAMES_SH lookup "$(srv_get $1 server)" "$(srv_get $1 addr_type)" "$(resolv_file)" | head -n1)
+		[ -n "$a" ] || log_err "server $1: $(srv_get $1 server) does not resolve"
+		eval "ADDR_$1=\${a:--}"
+	fi
+	[ "$a" = - ] || echo "$a"
+}
+
+gen_config_file() { # server
+	local json=$RUN_DIR/$NAME.$1.json
+	[ -f "$json" ] && return 0
+	json_init
+	json_add_string server "$(server_addr $1)"
+	json_add_int server_port "$(srv_get $1 server_port)"
+	json_add_string method "$(srv_get $1 encrypt_method)"
+	json_add_string password "$(srv_get $1 password)"
+	json_add_string local_address "0.0.0.0"
+	json_add_int timeout "$(srv_get $1 timeout 180)"
+	json_add_boolean reuse_port 1
+	json_dump -i > "$json"
+}
+
+# One procd instance: $1 name, rest = command.
+start_instance() {
+	local name=$1
+	shift
+	procd_open_instance "$name"
+	procd_set_param command "$@"
+	procd_set_param nice -5
+	procd_set_param limits nofile="65535 65535"
+	procd_set_param respawn
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+# A one-zone dnsmultizone (no IP list: every answer is taken) on port.
+# Direct DNS of a zone forwards to the WAN DNS servers of the resolv file;
+# via_udp/via_tcp forwards to an upstream IP|port with SO_MARK; a domain rule
+# filter forwards to the zone DNS and drops one family.
+gen_single_dns() { # json port wan|<zone_dns_port>|<ip>|<port> [ipv4|ipv6] [soMark] [tcp]
+	json_init
+	json_add_string bindIP $DNS_BIND
+	json_add_int serverPort $2
+	json_add_array zoneList
+	json_add_object
+	json_add_string name single
+	json_add_boolean enable 1
+	json_add_int priority 1
+	case "$3" in
+		wan)
+			json_add_string resolvFile "$(resolv_file)"
+			json_add_int dnsPort 53
+			;;
+		*'|'*)
+			json_add_string dnsIP "${3%|*}"
+			json_add_int dnsPort "${3#*|}"
+			;;
+		*)
+			json_add_string dnsIP 127.0.0.1
+			json_add_int dnsPort $3
+			;;
+	esac
+	case "$4" in
+		ipv4) json_add_boolean dropIPv4 1 ;;
+		ipv6) json_add_boolean dropIPv6 1 ;;
+	esac
+	[ -n "$5" ] && json_add_string soMark "$5"
+	[ "$6" = tcp ] && json_add_string protocol tcp
+	json_add_array ipList
+	json_close_array
+	json_close_object
+	json_close_array
+	json_dump -i > $1
+}
+
+# Start <count> instances of one role (tcp|udp|dns) of a zone.
+start_role() { # zone role server port count [dns_host dns_host_port]
+	local zone=$1 role=$2 srv=$3 port=$4 count=$5 dns_host=$6 dns_host_port=$7 i cmd addr up zmark
+	if [ "$srv" = direct ]; then
+		gen_single_dns $RUN_DIR/$NAME.direct.$zone.json $port wan
+		start_instance "$zone-dns-1" dnsmultizone -c $RUN_DIR/$NAME.direct.$zone.json
+		return
+	fi
+	if [ "$srv" = via_udp ] || [ "$srv" = via_tcp ]; then
+		eval "zmark=\$Z_MARK_$zone"
+		gen_single_dns $RUN_DIR/$NAME.$srv.$zone.json $port "$dns_host|$dns_host_port" "" "$zmark" "${srv#via_}"
+		start_instance "$zone-dns-1" dnsmultizone -c $RUN_DIR/$NAME.$srv.$zone.json
+		return
+	fi
+	# a name that does not resolve leaves the role out until the next start
+	addr=$(server_addr $srv)
+	[ -n "$addr" ] || return 0
+	for i in $(seq ${count:-1}); do
+		if [ "$(srv_get $srv type)" = other ]; then
+			# one command for every role: %PORT% local port, %SERVER% server
+			# address, %DNS_HOST% / %DNS_PORT% zone DNS upstream (DNS role)
+			cmd=$(srv_get $srv cmd | sed -e "s|%PORT%|$port|g" -e "s|%SERVER%|$addr|g" \
+				-e "s|%DNS_HOST%|$dns_host|g" -e "s|%DNS_PORT%|$dns_host_port|g")
+			start_instance "$zone-$role-$i" /bin/sh -c "exec $cmd"
+			continue
+		fi
+		gen_config_file $srv
+		case "$role" in
+			tcp)
+				set -- ss-redir -c $RUN_DIR/$NAME.$srv.json -l $port --mtu $MTU $BIND
+				[ "$(srv_get $srv tcp_mode redirect)" = tproxy ] && set -- "$@" -T
+				[ "$(srv_get $srv fast_open 0)" = 1 ] && set -- "$@" --fast-open
+				[ "$(srv_get $srv no_delay 0)" = 1 ] && set -- "$@" --no-delay
+				;;
+			udp) set -- ss-redir -c $RUN_DIR/$NAME.$srv.json -U -l $port --mtu $MTU $BIND ;;
+			dns)
+				case "$dns_host" in
+					*:*) up="[$dns_host]:$dns_host_port" ;;
+					*) up="$dns_host:$dns_host_port" ;;
+				esac
+				set -- ss-tunnel -c $RUN_DIR/$NAME.$srv.json -U -l $port -L "$up" --mtu $MTU $BIND
+				;;
+		esac
+		start_instance "$zone-$role-$i" "$@"
+	done
+}
+
+# ---- zone file ---------------------------------------------------------------
+
+ZONES=""
+PROFILES=""
+PORTS=" "
+ERRORS=0
+ZONE_MARK_IDX=0
+
+zone_err() {
+	log_err "$1"
+	ERRORS=$((ERRORS + 1))
+}
+
+use_port() { # owner port
+	case "$PORTS" in
+		*" $2 "*) zone_err "$1: port $2 already used" ;;
+	esac
+	PORTS="$PORTS$2 "
+}
+
+# Names end up in set and chain names (ipset <= 31, iptables chain <= 28).
+check_name() { # what name regex
+	echo "$2" | grep -qE "$3" || zone_err "$1 '$2': bad name"
+}
+
+# Servers of the enabled zones, each checked once; a name needs a valid
+# type, and an other-type command takes the address only from %SERVER%.
+USED=" "
+use_server() { # server
+	case "$USED" in *" $1 "*) return ;; esac
+	USED="$USED$1 "
+	case "$(srv_get $1 tcp_mode redirect)" in
+		redirect|tproxy) ;;
+		*) zone_err "server $1: bad tcp_mode '$(srv_get $1 tcp_mode)'" ;;
+	esac
+	is_name $1 || return 0
+	case "$(srv_get $1 addr_type)" in
+		ipv4|ipv6) ;;
+		*) zone_err "server $1: bad addr_type '$(srv_get $1 addr_type)'" ;;
+	esac
+	[ "$(srv_get $1 type)" != other ] || srv_get $1 cmd | grep -q %SERVER% || \
+		zone_err "server $1: a name needs %SERVER% in the command"
+}
+
+# Section of an enabled zone or profile by name.
+sec_of() { # zone|profile name
+	local s list
+	[ $1 = zone ] && list=$ZONES || list=$PROFILES
+	for s in $list; do
+		[ "$(srv_get $s name)" = "$2" ] && { echo $s; return 0; }
+	done
+	return 1
+}
+
+# Section of a given type by name, enabled or not.
+FOUND=""
+_find_name() { # section name
+	[ -z "$FOUND" ] && [ "$(srv_get $1 name)" = "$2" ] && FOUND=$1
+}
+
+find_sec() { # type name
+	FOUND=""
+	[ -n "$2" ] && config_foreach _find_name $1 "$2"
+	echo $FOUND
+}
+
+# An enabled entry refers only to enabled zones and profiles.
+need() { # zone|profile name what
+	sec_of $1 "$2" >/dev/null && return 0
+	if [ -n "$(find_sec $1 "$2")" ]; then
+		zone_err "$3: $1 '$2' not enabled"
+	else
+		zone_err "$3: $1 '$2' not found"
+	fi
+	return 1
+}
+
+# Validate a zone and append its "zone" line; records it in $ZONES.
+add_zone() {
+	local s=$1 name tcp udp dns port dns_port srv
+	[ "$(srv_get $s enable 1)" = 1 ] || return 0
+	name=$(srv_get $s name)
+	[ -n "$name" ] || { zone_err "zone $s: no name"; return 0; }
+	check_name zone "$name" '^[a-z][a-z0-9_]{0,8}$'
+	sec_of zone "$name" >/dev/null && zone_err "zone '$name': defined twice"
+	tcp=$(srv_get $s tcp_server nil)
+	udp=$(srv_get $s udp_server nil)
+	dns=$(srv_get $s dns_server nil)
+	port=$(srv_get $s port)
+	dns_port=$(srv_get $s dns_port)
+
+	is_exit_action "$tcp" || is_server "$tcp" || zone_err "zone $name: TCP server $tcp not found"
+	is_exit_action "$udp" || is_server "$udp" || zone_err "zone $name: UDP server $udp not found"
+	[ "$dns" = nil ] || [ "$dns" = direct ] || [ "$dns" = via_udp ] || [ "$dns" = via_tcp ] || is_server "$dns" || zone_err "zone $name: DNS server $dns not found"
+	if ! is_exit_action "$tcp" || ! is_exit_action "$udp"; then
+		[ -n "$port" ] && use_port "zone $name" $port || zone_err "zone $name: no port"
+	fi
+	if [ "$dns" != nil ]; then
+		[ -n "$dns_port" ] && use_port "zone $name" $dns_port || zone_err "zone $name: no DNS port"
+		if [ "$dns" = via_udp ] || [ "$dns" = via_tcp ]; then
+			[ "$dns" = via_udp ] && { is_server "$udp" || zone_err "zone $name: via_udp requires a UDP server"; }
+			[ "$dns" = via_tcp ] && { is_server "$tcp" || zone_err "zone $name: via_tcp requires a TCP server"; }
+			command -v dnsmultizone >/dev/null || zone_err "zone $name: dnsmultizone not found"
+			local dhost=$(srv_get $s dns_host)
+			if ! echo "$dhost" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$'; then
+				zone_err "zone $name: $dns requires an IP address for DNS upstream"
+			fi
+		# an other-type command takes the upstream only if it asks for it
+		elif [ "$dns" != direct ] && [ -z "$(srv_get $s dns_host)" ]; then
+			[ "$(srv_get $dns type)" = other ] && ! srv_get $dns cmd | grep -qE '%DNS_(HOST|PORT)%' || \
+				zone_err "zone $name: no DNS upstream"
+		fi
+	fi
+	for srv in $tcp $udp $dns; do
+		is_server $srv && use_server $srv
+	done
+
+	local tcp_spec udp_spec
+	case "$tcp" in
+		nil) tcp_spec=- ;;
+		reject|drop) tcp_spec=$tcp ;;
+		*)
+			if [ "$(srv_get $tcp tcp_mode redirect)" = tproxy ]; then
+				tcp_spec="tproxy:$port"
+			else
+				tcp_spec=$port
+			fi
+			;;
+	esac
+	case "$udp" in
+		nil) udp_spec=- ;;
+		reject|drop) udp_spec=$udp ;;
+		*) udp_spec=$port ;;
+	esac
+
+	ZONES="$ZONES $s"
+	echo "zone $name tcp=$tcp_spec udp=$udp_spec" >> $ZONE_FILE.new
+	if { [ "$dns" = via_udp ] && is_server "$udp"; } || { [ "$dns" = via_tcp ] && is_server "$tcp"; }; then
+		if [ -n "$(srv_get $s dns_host)" ]; then
+			ZONE_MARK_IDX=$((ZONE_MARK_IDX + 1))
+			local zmark=$(printf '0x%08x' $((ZONE_MARK_IDX << 16)))
+			eval "Z_MARK_$name=$zmark"
+			echo "mark $zmark/0x00ff0000 $name ${dns#via_} $(srv_get $s dns_host) $(srv_get $s dns_host_port 53)" >> $ZONE_FILE.new
+		fi
+	fi
+}
+
+# Validate a profile; records it in $PROFILES.
+add_profile() {
+	local s=$1 name p
+	[ "$(srv_get $s enable 1)" = 1 ] || return 0
+	name=$(srv_get $s name)
+	[ -n "$name" ] || { zone_err "profile $s: no name"; return 0; }
+	check_name profile "$name" '^[a-z][a-z0-9]{0,8}$'
+	sec_of profile "$name" >/dev/null && zone_err "profile '$name': defined twice"
+	p=$(srv_get $s dns_port)
+	[ -z "$p" ] || use_port "profile $name" $p
+	PROFILES="$PROFILES $s"
+}
+
+# Zone (with DNS) or profile whose DNS port is $3, as "<type> <name>"; an
+# enabled one before a disabled one.
+DNS_OWNER=""
+dns_owner() { # section type port
+	[ "$(srv_get $1 dns_port)" = "$3" ] || return 0
+	[ $2 = profile ] || [ "$(srv_get $1 dns_server nil)" != nil ] || return 0
+	[ -z "$DNS_OWNER" ] || [ "$(srv_get $1 enable 1)" = 1 ] && DNS_OWNER="$2 $(srv_get $1 name)"
+}
+
+# A profile's DNS redirect port: 53, the DNS port of a zone or profile, or
+# its own dnsmasq on a port nothing else uses. Checked once all zones and
+# profiles are known.
+check_redirect_ports() {
+	local s p
+	for s in $PROFILES; do
+		p=$(srv_get $s redirect_port)
+		case "$p" in
+			""|53|reject|drop) continue ;;
+		esac
+		echo "$p" | grep -qE '^[0-9]{1,5}$' || { zone_err "profile $(srv_get $s name): bad redirect port '$p'"; continue; }
+		DNS_OWNER=""
+		config_foreach dns_owner zone zone $p
+		config_foreach dns_owner profile profile $p
+		if [ -n "$DNS_OWNER" ]; then
+			need $DNS_OWNER "profile $(srv_get $s name) redirect port"
+		else
+			use_port "profile $(srv_get $s name)" $p
+		fi
+	done
+}
+
+# DNS redirect port of a profile for the zone file ("-": stays on port 53,
+# or "reject" / "drop" / port).
+redirect_port() { # profile section
+	local p=$(srv_get $1 redirect_port)
+	[ -z "$p" ] || [ "$p" = 53 ] && echo - || echo "$p"
+}
+
+# Zones of a profile's IP rules, in order; errors are reported only with
+# $PZ_CHECK (once per profile, when its line is written). $PZ_LEVELS holds
+# "<zone>=<DNS level>".
+PZONES=""
+PZ_LEVELS=""
+PZ_CHECK=""
+PZ_LEVEL=0
+add_pzone() { # pzone profile
+	local z
+	[ "$(srv_get $1 profile)" = "$2" ] || return 0
+	z=$(srv_get $1 zone)
+	if [ "$(srv_get $1 same_level 0)" != 1 ]; then
+		PZ_LEVEL=$((PZ_LEVEL + 1))
+	elif [ $PZ_LEVEL -eq 0 ]; then
+		[ -n "$PZ_CHECK" ] && zone_err "profile $2: first zone '$z' cannot be same level"
+		PZ_LEVEL=1
+	fi
+	if [ -n "$PZ_CHECK" ]; then
+		need zone "$z" "profile $2" || return 0
+	else
+		sec_of zone "$z" >/dev/null || return 0
+	fi
+	case " $PZONES " in
+		*" $z "*) [ -n "$PZ_CHECK" ] && zone_err "profile $2: zone '$z' listed twice"; return 0 ;;
+	esac
+	PZONES="$PZONES $z"
+	PZ_LEVELS="$PZ_LEVELS $z=$PZ_LEVEL"
+}
+
+profile_zones() { # profile
+	PZONES=""
+	PZ_LEVELS=""
+	PZ_LEVEL=0
+	config_foreach add_pzone pzone "$1"
+	echo $PZONES
+}
+
+# Zones of a profile's domain rules, in the order of the rules: the temp
+# sets and their pass 1 order.
+DZONES=""
+add_dzone() { # domain profile
+	local z=$(srv_get $1 zone)
+	[ "$(srv_get $1 enable 1)" = 1 ] && [ "$(srv_get $1 profile)" = "$2" ] || return 0
+	case " $DZONES " in *" $z "*) return 0 ;; esac
+	sec_of zone "$z" >/dev/null && DZONES="$DZONES $z"
+}
+
+# Transparent proxy families switched on ("4", "6", "46" or empty).
+FAMS=""
+
+# Family (4|6) of an IP set, "" if there is none.
+ipset_family() { # name
+	local s=$(find_sec ipset "$1")
+	[ -n "$s" ] || return 0
+	case "$(srv_get $s family)" in
+		ipv4) echo 4 ;;
+		ipv6) echo 6 ;;
+	esac
+}
+
+# Whether to use a rule or domain rule: those of a disabled profile are
+# left out; the zone must be enabled.
+rule_ok() { # section what
+	local p=$(srv_get $1 profile)
+	if ! sec_of profile "$p" >/dev/null; then
+		[ -n "$(find_sec profile "$p")" ] || zone_err "$2: profile '$p' not found"
+		return 1
+	fi
+	need zone "$(srv_get $1 zone)" "$2"
+}
+
+IPSETS=" "
+add_rule() {
+	local s=$1 ipset fam p z
+	[ "$(srv_get $s enable 1)" = 1 ] || return 0
+	ipset=$(srv_get $s ipset)
+	rule_ok $s "rule $ipset" || return 0
+	p=$(srv_get $s profile)
+	z=$(srv_get $s zone)
+	case " $(profile_zones "$p") " in
+		*" $z "*) ;;
+		*) zone_err "rule $ipset: zone '$z' not in profile '$p'"; return 0 ;;
+	esac
+	case "$(srv_get $s type match)" in
+		match|inverse|deny) ;;
+		*) zone_err "rule $ipset: bad type '$(srv_get $s type)'"; return 0 ;;
+	esac
+	fam=$(ipset_family "$ipset")
+	[ -n "$fam" ] || { zone_err "rule: IP set '$ipset' not found"; return 0; }
+	case "$FAMS" in *$fam*) ;; *) return 0 ;; esac
+	IPSETS="$IPSETS$ipset "
+	echo "rule $(srv_get $s profile) $(srv_get $s zone) $(srv_get $s type match) $ipset" >> $ZONE_FILE.rules
+}
+
+# IP sets the rules use.
+add_ipset() {
+	local s=$1 name fam wrong
+	name=$(srv_get $s name)
+	check_name "IP set" "$name" '^[a-z][a-z0-9]{0,14}$'
+	[ "$(find_sec ipset "$name")" = $s ] || zone_err "IP set '$name': defined twice"
+	case "$IPSETS" in *" $name "*) ;; *) return 0 ;; esac
+	fam=$(ipset_family "$name")
+	[ -n "$fam" ] || { zone_err "IP set $name: bad family '$(srv_get $s family)'"; return 0; }
+	[ -f "$(srv_get $s file)" ] || { zone_err "IP set $name: file not found"; return 0; }
+	# first entry of the other family, as "N: entry"
+	wrong=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$(srv_get $s file)" | awk -v fam=$fam \
+		'$0 != "" && ((fam == 4) == ($0 ~ /:/)) { print NR ": " $0; exit }')
+	[ -z "$wrong" ] || { zone_err "IP set $name: not IPv$fam, line $wrong"; return 0; }
+	echo "ipset $name $fam $(srv_get $s file)" >> $ZONE_FILE.new
+}
+
+# A host in two entries is an error; overlapping networks go to the first
+# profile in order (ss-rules matches profile by profile).
+HOSTS=" "
+add_lan_host() {
+	local s=$1 type profile host kw
+	[ "$(srv_get $s enable 1)" = 1 ] || return 0
+	type=$(srv_get $s type)
+	profile=$(srv_get $s profile)
+	case "$type" in
+		ip) host=$(srv_get $s ip | tr A-F a-f) ;;
+		mac) host=$(srv_get $s mac | tr A-F a-f) ;;
+		user) host=$(srv_get $s user) ;;
+		*) zone_err "host $s: bad type '$type'"; return 0 ;;
+	esac
+	[ -n "$host" ] || { zone_err "host $s: no $type"; return 0; }
+	case "$HOSTS" in *" $type:$host "*) zone_err "host $host: listed twice"; return 0 ;; esac
+	HOSTS="$HOSTS$type:$host "
+	kw=lan
+	if [ "$type" = user ]; then
+		kw=user
+		echo "$host" | grep -qE '^[a-z_][a-z0-9_-]{0,31}$' || { zone_err "host $host: bad user name"; return 0; }
+		user_exists "$host" || { zone_err "host $host: no such user"; return 0; }
+	fi
+	need profile "$profile" "host $host" || return 0
+	echo "$kw $host $profile" >> $ZONE_FILE.new
+}
+
+# Servers in use (those of the enabled zones, front zones included, so a
+# chain of fronts is covered to its end) are direct, or pinned to their
+# front zone. The others are left to the rules.
+add_server_ip() {
+	[ -n "$(srv_get $1 front)" ] || echo -n " $(server_addr $1)"
+}
+
+# A server with a front zone is reached through that zone (its address is
+# routed there).
+add_front() {
+	local s=$1 zone addr z
+	zone=$(srv_get $s front)
+	[ -n "$zone" ] || return 0
+	need zone "$zone" "server $s front" || return 0
+	z=$(sec_of zone "$zone")
+	case " $(srv_get $z tcp_server) $(srv_get $z udp_server) $(srv_get $z dns_server) " in
+		*" $s "*) zone_err "server $s: front zone '$zone' uses this server" ;;
+	esac
+	addr=$(server_addr $s)
+	[ -n "$addr" ] || return 0
+	# servers often share an address (e.g. its TCP and UDP entries)
+	grep -qx "via $addr $zone" $ZONE_FILE.new || echo "via $addr $zone" >> $ZONE_FILE.new
+}
+
+gen_zone_file() {
+	local s p self ifs
+	mkdir -p $RUN_DIR
+	rm -f $ZONE_FILE.new $ZONE_FILE.rules
+	ZONES=""; PROFILES=""; PORTS=" "; ERRORS=0; USED=" "; IPSETS=" "; HOSTS=" "
+	: > $ZONE_FILE.new
+	: > $ZONE_FILE.rules
+	# IPv4: the interfaces set, else all; IPv6: the interfaces set, else the
+	# firewall zone lan's devices (LAN hosts have public IPv6 addresses).
+	# A family switched off keeps the fronts and the DNS redirect.
+	FAMS=""
+	[ "$(srv_get general ipv4 1)" = 1 ] && FAMS=4
+	[ "$(srv_get general ipv6 1)" = 1 ] && FAMS="${FAMS}6"
+	echo "family $(echo $FAMS | sed 's/./& /g')" >> $ZONE_FILE.new
+	ifs=$(srv_get general lan_ifaces)
+	[ -n "$ifs" ] && echo "iface $ifs" >> $ZONE_FILE.new
+	ifs=$(srv_get general lan_ifaces6)
+	[ -n "$ifs" ] || ifs=$({ fw4 -q zone lan 2>/dev/null || fw3 -q zone lan 2>/dev/null; } | sort -u | xargs)
+	[ -n "$ifs" ] && echo "iface6 $ifs" >> $ZONE_FILE.new
+	config_foreach add_zone zone
+	config_foreach add_profile profile
+	check_redirect_ports
+	# resolve here: later lookups in subshells would not keep the result
+	for s in $USED; do
+		is_name $s && server_addr $s >/dev/null
+	done
+	echo "server_ip $(for s in $USED; do add_server_ip $s; done | tr ' ' '\n' | sort -u | xargs)" >> $ZONE_FILE.new
+	for s in $USED; do
+		add_front $s
+	done
+	config_foreach add_rule rule
+	config_foreach add_ipset ipset
+	PZ_CHECK=1
+	for s in $PROFILES; do
+		p=$(srv_get $s name)
+		profile_zones $p > /dev/null
+		echo "profile $p $(redirect_port $s) $PZONES" >> $ZONE_FILE.new
+		DZONES=""
+		config_foreach add_dzone domain $p
+		[ -z "$DZONES" ] || echo "domain_zones $p$DZONES" >> $ZONE_FILE.new
+	done
+	PZ_CHECK=
+	cat $ZONE_FILE.rules >> $ZONE_FILE.new
+	rm -f $ZONE_FILE.rules
+	config_foreach add_lan_host lan_hosts
+	p=$(srv_get general default_profile)
+	if [ -z "$p" ]; then
+		zone_err "no default profile"
+	elif ! sec_of profile "$p" >/dev/null; then
+		zone_err "default profile '$p' not enabled"
+	elif [ "$(redirect_port $(sec_of profile "$p"))" != - ]; then
+		# its hosts and the router itself ask the dnsmasq on port 53
+		zone_err "default profile '$p': must not redirect DNS"
+	fi
+	echo "default $p" >> $ZONE_FILE.new
+	self=$(srv_get general self_proxy default)
+	case "$self" in
+		none|default) echo "self $self" >> $ZONE_FILE.new ;;
+		profile)
+			self=$(srv_get general self_profile)
+			if ! sec_of profile "$self" >/dev/null; then
+				zone_err "router: profile '$self' not enabled"
+			elif [ "$(redirect_port $(sec_of profile "$self"))" != - ]; then
+				# the router itself asks the dnsmasq on port 53
+				zone_err "router: profile '$self': must not redirect DNS"
+			fi
+			echo "self profile $self" >> $ZONE_FILE.new
+			;;
+		*) zone_err "router: bad self_proxy '$self'" ;;
+	esac
+	mv $ZONE_FILE.new $ZONE_FILE
+	[ $ERRORS -eq 0 ]
+}
+
+# ---- dnsmultizone ------------------------------------------------------------
+
+RULE_COUNT=0
+
+# A zone with enabled IP rules in the profile joins its DNS split even when
+# their family is switched off: it then has no list of that family and
+# takes no part in it.
+count_rule() { # rule profile zone
+	[ "$(srv_get $1 enable 1)" = 1 ] && [ "$(srv_get $1 profile)" = "$2" ] && \
+		[ "$(srv_get $1 zone)" = "$3" ] && RULE_COUNT=$((RULE_COUNT + 1))
+}
+
+# A rule of a family switched off is left out.
+add_dnsmz_rule() { # rule profile zone
+	local fam ipset
+	[ "$(srv_get $1 enable 1)" = 1 ] && [ "$(srv_get $1 profile)" = "$2" ] && \
+		[ "$(srv_get $1 zone)" = "$3" ] || return 0
+	ipset=$(srv_get $1 ipset)
+	fam=$(ipset_family "$ipset")
+	case "$FAMS" in *$fam*) ;; *) return 0 ;; esac
+	json_add_object
+	json_add_boolean enable 1
+	json_add_boolean inverseIPList $([ "$(srv_get $1 type)" = inverse ] && echo 1 || echo 0)
+	json_add_boolean deny $([ "$(srv_get $1 type)" = deny ] && echo 1 || echo 0)
+	json_add_int family $fam
+	json_add_string file "$(srv_get $(find_sec ipset "$ipset") file)"
+	json_close_object
+}
+
+# A profile's zones with IP rules become dnsmultizone zones, in the
+# profile's order, priority = DNS level, upstream = zone DNS port.
+gen_dnsmz_file() { # profile section
+	local name=$(srv_get $1 name) port=$(srv_get $1 dns_port) z s l prio n=0
+	[ -n "$port" ] || return 0
+	command -v dnsmultizone >/dev/null || zone_err "profile $name: dnsmultizone not found"
+	json_init
+	json_add_string bindIP $DNS_BIND
+	json_add_int serverPort $port
+	json_add_array zoneList
+	profile_zones $name > /dev/null
+	for z in $PZONES; do
+		RULE_COUNT=0
+		config_foreach count_rule rule $name $z
+		[ $RULE_COUNT -gt 0 ] || continue
+		s=$(sec_of zone $z)
+		if [ "$(srv_get $s dns_server nil)" = nil ]; then
+			zone_err "profile $name: zone $z has IP rules but no DNS"
+			continue
+		fi
+		for l in $PZ_LEVELS; do
+			[ "${l%=*}" = "$z" ] && prio=${l#*=}
+		done
+		n=$((n + 1))
+		json_add_object
+		json_add_string name $z
+		json_add_boolean enable 1
+		json_add_int priority $prio
+		json_add_string dnsIP 127.0.0.1
+		json_add_int dnsPort $(srv_get $s dns_port)
+		json_add_boolean denyNXDomain $(srv_get $s deny_nxdomain 0)
+		json_add_array ipList
+		config_foreach add_dnsmz_rule rule $name $z
+		json_close_array
+		json_close_object
+	done
+	json_close_array
+	[ $n -gt 0 ] || zone_err "profile $name: DNS split port but no zone with IP rules"
+	json_dump -i > $RUN_DIR/$NAME.dnsmz.$name.json
+}
+
+gen_dnsmz_files() {
+	local s
+	for s in $PROFILES; do
+		gen_dnsmz_file $s
+	done
+	[ $ERRORS -eq 0 ]
+}
+
+# ---- dnsmasq -----------------------------------------------------------------
+
+# Domains of a domain rule of profile $DPROF as "<domain> <dns_port> <set
+# option> <set>"; a rule that blocks a family is answered through its
+# filter port.
+FILTERS=""
+DPROF=""
+add_domain() {
+	local s=$1 file z list bad port block
+	[ "$(srv_get $s enable 1)" = 1 ] && [ "$(srv_get $s profile)" = "$DPROF" ] || return 0
+	file=$(srv_get $s file)
+	rule_ok $s "domain rule $file" || return 0
+	z=$(sec_of zone "$(srv_get $s zone)")
+	[ "$(srv_get $z dns_server nil)" != nil ] || { zone_err "zone $(srv_get $z name): domain rules but no DNS"; return 0; }
+	[ -f "$file" ] || { zone_err "domain rule $file: file not found"; return 0; }
+	list=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$file")
+	# anything else would stop dnsmasq from starting
+	bad=$(echo "$list" | grep -vxE '[A-Za-z0-9._*-]+' | head -n1)
+	[ -z "$bad" ] || { zone_err "domain rule $file: bad domain '$bad'"; return 0; }
+	port=$(srv_get $z dns_port)
+	block=$(srv_get $s block)
+	case "$block" in
+		"") ;;
+		ipv4|ipv6)
+			[ -n "$(srv_get $s block_port)" ] || { zone_err "domain rule $file: no filter port"; return 0; }
+			command -v dnsmultizone >/dev/null || { zone_err "domain rule $file: dnsmultizone not found"; return 0; }
+			use_port "domain rule $file" $(srv_get $s block_port)
+			gen_single_dns $RUN_DIR/$NAME.filter.$s.json $(srv_get $s block_port) $port $block
+			FILTERS="$FILTERS $(srv_get $z name)-dns-filter-$(srv_get $s block_port):$s"
+			port=$(srv_get $s block_port)
+			;;
+		*) zone_err "domain rule $file: bad block '$block'"; return 0 ;;
+	esac
+	[ -z "$list" ] || echo "$list" | sed "s|\$| $port $(/usr/bin/ss-rules -m $DPROF $(srv_get $z name) $FAMS)|"
+}
+
+# Each profile's domain rules go to its own dnsmasq directory: the zone's
+# DNS resolves each domain and the answers go to the profile's temp set
+# of the zone. A domain listed twice keeps its first rule (dnsmasq would
+# use both). $DNSMASQ_FILE lists "<dir> <file>" to install.
+gen_dnsmasq_files() {
+	local s name dir out opt dirs=" "
+	FILTERS=""
+	: > $DNSMASQ_FILE
+	for s in $PROFILES; do
+		name=$(srv_get $s name)
+		DPROF=$name
+		out=$RUN_DIR/$NAME.dnsmasq.$name.conf
+		config_foreach add_domain domain > $out.new
+		if [ -s $out.new ]; then
+			dir=$(srv_get $s dnsmasq_dir)
+			if [ -z "$dir" ]; then
+				zone_err "profile $name: domain rules but no dnsmasq directory"
+			else
+				case "$dirs" in *" $dir "*) zone_err "profile $name: dnsmasq directory $dir already used" ;; esac
+				dirs="$dirs$dir "
+				awk '!seen[$1]++ { print "server=/" $1 "/127.0.0.1#" $2; if ($3 != "") print $3 "=/" $1 "/" $4 }' \
+					$out.new > $out
+				echo "$dir $out" >> $DNSMASQ_FILE
+			fi
+		fi
+		rm -f $out.new
+	done
+	if [ -s $DNSMASQ_FILE ]; then
+		# dnsmasq refuses to start on an option it is built without
+		# no set line when both families are off
+		opt=$(/usr/bin/ss-rules -m x x $FAMS | cut -d' ' -f1)
+		[ -z "$opt" ] || case " $(dnsmasq --version 2>/dev/null | sed -n 's/^Compile time options: //p') " in
+			*" $opt "*) ;;
+			*) zone_err "domain rules: dnsmasq has no $opt support" ;;
+		esac
+	fi
+	[ $ERRORS -eq 0 ]
+}
+
+# Install the files listed in $DNSMASQ_FILE and remove those installed
+# before ($INSTALLED), then restart dnsmasq: it reads them only at start
+# and fills sets only from upstream answers, not from its cache.
+INSTALLED=$RUN_DIR/$NAME.dnsmasq.installed
+sync_dnsmasq() {
+	local dir src changed=
+	if [ -f $INSTALLED ]; then
+		while read -r dir; do
+			case "$dir" in /?*) ;; *) continue ;; esac
+			grep -q "^$dir " $DNSMASQ_FILE 2>/dev/null && continue
+			rm -f "${dir%/}/shadowsocks.conf"
+			changed=1
+		done < $INSTALLED
+	fi
+	: > $INSTALLED.new
+	if [ -f $DNSMASQ_FILE ]; then
+		while read -r dir src; do
+			mkdir -p "$dir" && cp "$src" "${dir%/}/shadowsocks.conf"
+			echo "$dir" >> $INSTALLED.new
+			changed=1
+		done < $DNSMASQ_FILE
+	fi
+	mv $INSTALLED.new $INSTALLED
+	[ -n "$changed" ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
+	return 0
+}
+
+load_rules() {
+	/usr/bin/ss-rules -c $ZONE_FILE || { /usr/bin/ss-rules -f; return 1; }
+}
+
+# ---- service -------------------------------------------------------------------
+
+load_config() {
+	config_load $NAME
+	# "general" is an anonymous section; give it a fixed name for srv_get.
+	config_foreach _alias_general general
+}
+
+_alias_general() {
+	local o
+	for o in enabled startup_delay default_profile ipv4 lan_ifaces ipv6 lan_ifaces6 self_proxy self_profile resolv_file; do
+		config_set general $o "$(srv_get $1 $o)"
+	done
+}
+
+start_zone() {
+	local s=$1 name port tcp udp
+	name=$(srv_get $s name)
+	port=$(srv_get $s port)
+	tcp=$(srv_get $s tcp_server nil)
+	udp=$(srv_get $s udp_server nil)
+	is_exit_action "$tcp" || start_role $name tcp "$tcp" $port $(srv_get $s tcp_processes 1)
+	is_exit_action "$udp" || start_role $name udp "$udp" $port $(srv_get $s udp_processes 1)
+	[ "$(srv_get $s dns_server nil)" = nil ] || start_role $name dns $(srv_get $s dns_server) $(srv_get $s dns_port) $(srv_get $s dns_processes 1) \
+		"$(srv_get $s dns_host)" "$(srv_get $s dns_host_port 53)"
+}
+
+start_service() {
+	local s
+	load_config
+	rm -f $RUN_DIR/$NAME.*.json
+	# switched off: like a stop, but the service stays registered
+	if [ "$(srv_get general enabled 0)" != 1 ]; then
+		/usr/bin/ss-rules -f
+		rm -f $DNSMASQ_FILE
+		sync_dnsmasq
+		return 0
+	fi
+	if ! gen_zone_file || ! gen_dnsmz_files || ! gen_dnsmasq_files; then
+		log_err "configuration errors, not started"
+		/usr/bin/ss-rules -f
+		rm -f $DNSMASQ_FILE
+		sync_dnsmasq
+		return 1
+	fi
+	if [ -z "$ZONES" ]; then
+		/usr/bin/ss-rules -f
+		sync_dnsmasq
+		return 0
+	fi
+	if ! load_rules; then
+		log_err "failed to load rules, not started"
+		rm -f $DNSMASQ_FILE
+		sync_dnsmasq
+		return 1
+	fi
+	for s in $ZONES; do
+		start_zone $s
+	done
+	for s in $PROFILES; do
+		s=$(srv_get $s name)
+		[ -f $RUN_DIR/$NAME.dnsmz.$s.json ] && start_instance dnsmz-$s dnsmultizone -c $RUN_DIR/$NAME.dnsmz.$s.json
+	done
+	for s in $FILTERS; do
+		start_instance ${s%:*} dnsmultizone -c $RUN_DIR/$NAME.filter.${s#*:}.json
+	done
+	# names in use with the address taken ("-" if none), for the watcher
+	for s in $USED; do
+		is_name $s && echo "$s $(srv_get $s server) $(srv_get $s addr_type) $(server_addr $s | grep . || echo -)"
+	done > $NAMES_FILE
+	[ -s $NAMES_FILE ] && start_instance names /bin/sh $NAMES_SH watch $NAMES_FILE "$(resolv_file)"
+	sync_dnsmasq
+}
+
+stop_service() {
+	load_config
+	/usr/bin/ss-rules -f
+	rm -f $DNSMASQ_FILE
+	sync_dnsmasq
+}
+
+# Also how the watcher has the service reloaded after a name changed its
+# address (see reload_service for a reload that comes after a stop).
+service_triggers() {
+	procd_add_reload_trigger $NAME
+}
+
+rules() {
+	[ -n "$(ubus call service list "{\"name\":\"$NAME\"}" | jsonfilter -e "@.$NAME.instances")" ] || return 0
+	load_config
+	gen_zone_file && [ -n "$ZONES" ] && load_rules && sync_dnsmasq
+}
+
+boot() {
+	local delay=$(uci -q get $NAME.@general[0].startup_delay)
+	(sleep ${delay:-0} && start >/dev/null 2>&1) &
+	return 0
+}
+
+# Re-apply only a service procd still has: a reload queued before a stop
+# (procd delays it; the watcher queues one when a name moves) must not start
+# it again. One that did not start for configuration errors is still
+# registered, so fixing the configuration still starts it.
+reload_service() {
+	[ -n "$(ubus call service list "{\"name\":\"$NAME\"}" | jsonfilter -e "@.$NAME")" ] || return 0
+	stop
+	sleep 1
+	start
+}
