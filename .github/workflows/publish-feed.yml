@@ -162,7 +162,7 @@ jobs:
             cp -a "$d"/. "dist/${fmt}/${arch}/"
           done
           # Auto-generate authoritative package list from built ipk index for install.sh --upgrade
-          awk '/^Package: /{print $2}' dist/ipk/x86_64/Packages | sort -u > dist/packages.txt
+          zcat dist/ipk/x86_64/Packages.gz | awk '/^Package: /{print $2}' | sort -u > dist/packages.txt
           cat > dist/index.html <<'HTML'
           <!doctype html>
           <meta charset="utf-8">
@@ -182,7 +182,7 @@ jobs:
           wget -qO- https://op.oooe.top/install.sh | sh -s -- -p mu300
 
           # Configure op.oooe.top feed only
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only
+          wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only -p mu300
 
           # Upgrade ONLY already-installed op.oooe.top packages
           wget -qO- https://op.oooe.top/install.sh | sh -s -- --upgrade

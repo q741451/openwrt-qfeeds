@@ -1,61 +1,32 @@
 #!/bin/sh
 # Resolve environment axes (PACKAGE_VERSION, HAS_KMOD) + CPKG_* macros + EXTRA_PKGS
 # into a deterministic OpenWrt package list. Pure POSIX /bin/sh (CI & BusyBox ash).
+# All CPKG_* macros default to 0 (explicit opt-in, zero hidden defaults).
 #
 # Usage:
 #   resolve.sh [--ver N] [--kmod 1|0] [--format ib|dotcfg|apk|opkg|list]
-#              [--extra "pkg1 -pkg2"] [-c <config-file>] [CPKG_A=1,CPKG_B=1 ...]
+#              [--extra "pkg1 -pkg2"] [CPKG_A=1,CPKG_B=1 ...]
 set -eu
 
-# Environment axes (peer level)
 PACKAGE_VERSION="${PACKAGE_VERSION:-25}"
 HAS_KMOD="${HAS_KMOD:-1}"
 FORMAT="ib"
-
-# Extracted base macros (default 1 for backward compatibility with existing configs)
-CPKG_LUCI="${CPKG_LUCI:-1}"
-CPKG_DIY_BASE="${CPKG_DIY_BASE:-1}"
-CPKG_SS="${CPKG_SS:-1}"
-
-# Final manual supplement / override (exempt from HAS_KMOD filtering)
 EXTRA_PKGS="${EXTRA_PKGS:-}"
-
-apply_kv() {
-	k="${1%%=*}"; v="${1#*=}"
-	case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
-	case "$k" in
-		CPKG_*|PACKAGE_VERSION|HAS_KMOD)
-			case "$k" in *[!A-Z0-9_]*) echo "ERROR: invalid key: '$k'" >&2; exit 1 ;; esac
-			case "$v" in ''|*[!0-9]*) echo "ERROR: non-numeric value for $k: '$v'" >&2; exit 1 ;; esac
-			eval "$k=\$v"
-			;;
-		EXTRA_PKGS)
-			EXTRA_PKGS="${EXTRA_PKGS:+$EXTRA_PKGS }$v"
-			;;
-		*)
-			if [ "${2:-strict}" = "strict" ]; then
-				echo "ERROR: invalid macro: '$1'" >&2
-				exit 1
-			fi
-			;;
-	esac
-}
 
 apply_kv_list() {
 	old_ifs="$IFS"; IFS=','; set -- $1; IFS="$old_ifs"
 	for item in "$@"; do
 		[ -n "$item" ] || continue
-		apply_kv "$item" strict
+		k="${item%%=*}"; v="${item#*=}"
+		case "$k" in
+			CPKG_*|PACKAGE_VERSION|HAS_KMOD)
+				case "$k" in *[!A-Z0-9_]*) echo "ERROR: invalid key: '$k'" >&2; exit 1 ;; esac
+				case "$v" in ''|*[!0-9]*) echo "ERROR: non-numeric value for $k: '$v'" >&2; exit 1 ;; esac
+				eval "$k=\$v"
+				;;
+			*) echo "ERROR: invalid macro: '$item'" >&2; exit 1 ;;
+		esac
 	done
-}
-
-load_cfg() {
-	[ -f "$1" ] || { echo "ERROR: config not found: '$1'" >&2; exit 1; }
-	while IFS= read -r line || [ -n "$line" ]; do
-		line="${line%%#*}"
-		line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-		case "$line" in *=*) apply_kv "$line" lenient ;; esac
-	done < "$1"
 }
 
 while [ $# -gt 0 ]; do
@@ -64,7 +35,6 @@ while [ $# -gt 0 ]; do
 		--kmod|--with-kmod) HAS_KMOD="$2"; shift 2 ;;
 		--format)           FORMAT="$2"; shift 2 ;;
 		--extra)            EXTRA_PKGS="${EXTRA_PKGS:+$EXTRA_PKGS }$2"; shift 2 ;;
-		-c|--config)        load_cfg "$2"; shift 2 ;;
 		*=*)                apply_kv_list "$1"; shift ;;
 		*)                  echo "ERROR: unknown argument: $1" >&2; exit 1 ;;
 	esac
@@ -74,17 +44,17 @@ PKGS=""
 add() { for p in "$@"; do PKGS="$PKGS $p"; done; }
 
 # 1. LuCI + Chinese (allowed under HAS_KMOD=0 since OpenWrt images ship with firewall)
-if [ "$CPKG_LUCI" -ne 0 ]; then
+if [ "${CPKG_LUCI:-0}" -ne 0 ]; then
 	add luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
 	[ "$PACKAGE_VERSION" -ge 19 ] && [ "$PACKAGE_VERSION" -le 23 ] && add luci-i18n-opkg-zh-cn
 	[ "$PACKAGE_VERSION" -ge 24 ] && add luci-i18n-package-manager-zh-cn
 fi
 
 # 2. DIY base keep/daemon helpers (pure shell, kernel-independent)
-[ "$CPKG_DIY_BASE" -ne 0 ] && add basekeep easydeamon
+[ "${CPKG_DIY_BASE:-0}" -ne 0 ] && add basekeep easydeamon
 
 # 3. Transparent proxy SS suite (requires kernel TPROXY capability)
-if [ "$CPKG_SS" -ne 0 ] && [ "$HAS_KMOD" -ne 0 ]; then
+if [ "${CPKG_SS:-0}" -ne 0 ] && [ "$HAS_KMOD" -ne 0 ]; then
 	add -dnsmasq dnsmasq-full luci-app-shadowsocksx shadowsocksx-libev
 	if [ "$PACKAGE_VERSION" -ge 19 ]; then add luci-i18n-shadowsocksx-zh-cn
 	else add luci-i18n-shadowsocksx-zh_Hans; fi
