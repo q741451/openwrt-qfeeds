@@ -89,8 +89,8 @@ jobs:
 
           # Wire signing keys when configured in repository Secrets
           if [ "${{ matrix.fmt }}" = "apk" ] && [ -n "${APK_SIGNING_KEY:-}" ]; then
-            printf '%s\n' "$APK_SIGNING_KEY" > key-build.pem
-            cp "${{ github.workspace }}/keys/qfeeds.pem" key-build.pub
+            printf '%s\n' "$APK_SIGNING_KEY" > private-key.pem
+            cp "${{ github.workspace }}/keys/qfeeds.pem" public-key.pem
             echo "CONFIG_SIGNED_PACKAGES=y" >> .config
           elif [ "${{ matrix.fmt }}" = "ipk" ] && [ -n "${USIGN_SIGNING_KEY:-}" ]; then
             printf '%s\n' "$USIGN_SIGNING_KEY" > key-build
