@@ -172,17 +172,17 @@ jobs:
           <ul>
             <li>Keys: <a href="/keys/qfeeds.pem">qfeeds.pem (apk)</a> / <a href="/keys/qfeeds.pub">qfeeds.pub (usign)</a></li>
             <li>Scripts: <a href="/install.sh">install.sh</a> / <a href="/resolve.sh">resolve.sh</a></li>
-            <li>Presets: <a href="/profiles/mu300.conf">mu300</a></li>
+            <li>Presets: <a href="/profiles/MU300">MU300</a></li>
             <li>apk: x86_64, aarch64_generic, aarch64_cortex-a53, mipsel_24kc, arm_cortex-a7_neon-vfpv4</li>
             <li>ipk: x86_64, aarch64_generic, aarch64_cortex-a53, mipsel_24kc, arm_cortex-a7_neon-vfpv4</li>
           </ul>
           <h2>Quick One-Liners (POSIX /bin/sh)</h2>
           <pre>
           # MU300 (custom kernel, no kmod)
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- -p mu300
+          wget -qO- https://op.oooe.top/install.sh | sh -s -- -p MU300
 
           # Configure op.oooe.top feed only
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only -p mu300
+          wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only -p MU300
 
           # Upgrade ONLY already-installed op.oooe.top packages
           wget -qO- https://op.oooe.top/install.sh | sh -s -- --upgrade

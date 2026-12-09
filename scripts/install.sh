@@ -5,21 +5,16 @@ set -eu
 
 BASE_URL="${QFEEDS_BASE_URL:-https://op.oooe.top}"
 USIGN_KEY_ID="8ecefce8e3a52868"
-
-MODE="install"
-PRESET=""
-CONFIG_SRC=""
-DRY_RUN=0
-RESOLVE_LOCAL=""
+MODE="install"; PRESET=""; CONFIG_SRC=""; DRY_RUN=0
 
 usage() {
 	cat <<'EOF'
 Usage:
-  wget -qO- https://op.oooe.top/install.sh | sh -s -- -p <preset>      (e.g. mu300)
+  wget -qO- https://op.oooe.top/install.sh | sh -s -- -p <preset>      (e.g. MU300)
   wget -qO- https://op.oooe.top/install.sh | sh -s -- -c <config|url>
   wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only -p <preset>
   wget -qO- https://op.oooe.top/install.sh | sh -s -- --upgrade
-Options: --dry-run, --base-url URL, --resolve PATH
+Options: --dry-run
 EOF
 }
 
@@ -29,8 +24,11 @@ fetch() {
 	else uclient-fetch -qO "$2" "$1"; fi
 }
 
-run() {
-	if [ "$DRY_RUN" -eq 1 ]; then printf '[dry-run] %s\n' "$*"; else "$@"; fi
+run() { if [ "$DRY_RUN" -eq 1 ]; then printf '[dry-run] %s\n' "$*"; else "$@"; fi; }
+
+is_installed() {
+	if [ "$PM" = "apk" ]; then apk info -e "$1" >/dev/null 2>&1
+	else opkg list-installed "$1" 2>/dev/null | grep -q "^${1} "; fi
 }
 
 while [ $# -gt 0 ]; do
@@ -40,8 +38,6 @@ while [ $# -gt 0 ]; do
 		-p|--preset) PRESET="$2"; shift 2 ;;
 		-c|--config) CONFIG_SRC="$2"; shift 2 ;;
 		--dry-run)   DRY_RUN=1; shift ;;
-		--base-url)  BASE_URL="$2"; shift 2 ;;
-		--resolve)   RESOLVE_LOCAL="$2"; shift 2 ;;
 		-h|--help)   usage; exit 0 ;;
 		*) echo "ERROR: unknown argument: $1" >&2; usage >&2; exit 1 ;;
 	esac
@@ -50,7 +46,7 @@ done
 TMP_DIR="$(mktemp -d /tmp/qfeeds.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Upgrade-only mode: no config needed; upgrade ONLY already-installed op.oooe.top packages
+# Upgrade-only mode: upgrade ONLY already-installed op.oooe.top packages
 if [ "$MODE" = "upgrade" ]; then
 	if command -v apk >/dev/null 2>&1; then PM="apk"; else PM="opkg"; fi
 	run "$PM" update || echo "WARN: $PM update had unreachable feeds; continuing..."
@@ -58,25 +54,21 @@ if [ "$MODE" = "upgrade" ]; then
 	TO_UPGRADE=""
 	while IFS= read -r p || [ -n "$p" ]; do
 		[ -n "$p" ] || continue
-		if [ "$PM" = "apk" ]; then
-			if apk info -e "$p" >/dev/null 2>&1; then TO_UPGRADE="${TO_UPGRADE:+$TO_UPGRADE }$p"; fi
-		else
-			if opkg list-installed "$p" 2>/dev/null | grep -q "^${p} "; then TO_UPGRADE="${TO_UPGRADE:+$TO_UPGRADE }$p"; fi
-		fi
+		if is_installed "$p"; then TO_UPGRADE="${TO_UPGRADE:+$TO_UPGRADE }$p"; fi
 	done < "$TMP_DIR/packages.txt"
-	[ -n "$TO_UPGRADE" ] || { echo "==> No qfeeds packages installed."; exit 0; }
+	if [ -z "$TO_UPGRADE" ]; then echo "==> No qfeeds packages installed."; exit 0; fi
 	echo "==> Upgrading: $TO_UPGRADE"
 	if [ "$PM" = "apk" ]; then run apk add -u $TO_UPGRADE; else run opkg upgrade $TO_UPGRADE; fi
 	exit 0
 fi
 
-# Load explicit config (-p <preset> or -c <file|url>)
+# Load explicit profile config (-p <preset> or -c <file|url>)
 if [ -n "$PRESET" ]; then
-	CFG="$TMP_DIR/${PRESET}.conf"
-	fetch "${BASE_URL}/profiles/${PRESET}.conf" "$CFG"
+	CFG="$TMP_DIR/$PRESET"
+	fetch "${BASE_URL}/profiles/${PRESET}" "$CFG"
 elif [ -n "$CONFIG_SRC" ]; then
 	case "$CONFIG_SRC" in
-		http://*|https://*) CFG="$TMP_DIR/config.conf"; fetch "$CONFIG_SRC" "$CFG" ;;
+		http://*|https://*) CFG="$TMP_DIR/config"; fetch "$CONFIG_SRC" "$CFG" ;;
 		*) CFG="$CONFIG_SRC" ;;
 	esac
 else
@@ -85,12 +77,17 @@ fi
 
 ARCH_OP=""; PACKAGE_VERSION=""; HAS_KMOD=1; CPKG_MACROS=""; EXTRA_PKGS=""
 . "$CFG"
-[ -n "$ARCH_OP" ] && [ -n "$PACKAGE_VERSION" ] || { echo "ERROR: ARCH_OP and PACKAGE_VERSION are required in config" >&2; exit 1; }
+if [ -z "$ARCH_OP" ] || [ -z "$PACKAGE_VERSION" ]; then
+	echo "ERROR: ARCH_OP and PACKAGE_VERSION are required in config" >&2; exit 1
+fi
 if [ "$PACKAGE_VERSION" -ge 25 ]; then PM="apk"; else PM="opkg"; fi
 echo "==> Profile: pm=$PM arch=$ARCH_OP ver=$PACKAGE_VERSION kmod=$HAS_KMOD mode=$MODE"
 
 # Configure op.oooe.top signing key & feed (persisted across sysupgrade)
-persist() { [ "$DRY_RUN" -eq 1 ] && return 0; grep -qxF "$1" /etc/sysupgrade.conf 2>/dev/null || echo "$1" >> /etc/sysupgrade.conf; }
+persist() {
+	if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
+	grep -qxF "$1" /etc/sysupgrade.conf 2>/dev/null || echo "$1" >> /etc/sysupgrade.conf
+}
 if [ "$PM" = "apk" ]; then
 	KEY="/etc/apk/keys/qfeeds.pem"; REPO="/etc/apk/repositories.d/qfeeds.list"
 	URL="${BASE_URL}/apk/${ARCH_OP}/packages.adb"
@@ -112,13 +109,11 @@ else
 	fi
 fi
 run "$PM" update || echo "WARN: $PM update had unreachable feeds; continuing..."
-[ "$MODE" = "repo-only" ] && exit 0
+if [ "$MODE" = "repo-only" ]; then exit 0; fi
 
-# Resolve package list via resolve.sh
-if [ -n "$RESOLVE_LOCAL" ]; then RESOLVE="$RESOLVE_LOCAL"
-elif [ -f "$(dirname "$0")/../profiles/resolve.sh" ]; then RESOLVE="$(dirname "$0")/../profiles/resolve.sh"
-else RESOLVE="$TMP_DIR/resolve.sh"; fetch "${BASE_URL}/resolve.sh" "$RESOLVE"; fi
-
+# Resolve package list via resolve.sh and apply
+RESOLVE="${QFEEDS_RESOLVE:-$TMP_DIR/resolve.sh}"
+if [ ! -f "$RESOLVE" ]; then fetch "${BASE_URL}/resolve.sh" "$RESOLVE"; fi
 set -- --ver "$PACKAGE_VERSION" --kmod "$HAS_KMOD" --format list
 if [ -n "$EXTRA_PKGS" ]; then set -- "$@" --extra "$EXTRA_PKGS"; fi
 if [ -n "$CPKG_MACROS" ]; then set -- "$@" "$CPKG_MACROS"; fi
@@ -130,8 +125,7 @@ for p in $PKG_LIST; do
 done
 
 for d in $DELS; do
-	if [ "$PM" = "apk" ]; then apk info -e "$d" >/dev/null 2>&1 || continue
-	else opkg list-installed "$d" 2>/dev/null | grep -q "^${d} " || continue; fi
+	is_installed "$d" || continue
 	if [ "$d" = "dnsmasq" ] && [ -f /etc/config/dhcp ] && [ ! -f /root/dhcp.pre-qfeeds ]; then
 		run cp /etc/config/dhcp /root/dhcp.pre-qfeeds
 	fi

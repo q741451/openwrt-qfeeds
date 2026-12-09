@@ -1,4 +1,3 @@
-#!/bin/sh
 # MU300 (OpenWrt 25.12, aarch64_generic, custom kernel without online kmod)
 
 ARCH_OP="aarch64_generic"
