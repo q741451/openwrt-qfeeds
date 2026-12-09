@@ -176,6 +176,15 @@ jobs:
           name: qfeeds-dist
           path: dist
 
+      - name: Ensure Cloudflare Pages project exists
+        if: ${{ env.HAS_CF_TOKEN == 'true' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages project create openwrt-qfeeds --production-branch=main
+        continue-on-error: true
+
       - name: Publish to Cloudflare Pages
         if: ${{ env.HAS_CF_TOKEN == 'true' }}
         uses: cloudflare/wrangler-action@v3
