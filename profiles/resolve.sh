@@ -4,33 +4,18 @@
 #
 # Usage:
 #   resolve.sh [--ver N] [--kmod 1|0] [--format ib|dotcfg|apk|opkg|list]
-#              [--list-qfeeds] [--extra "pkg1 -pkg2"]
-#              [-c <config-file>] [CPKG_A=1,CPKG_B=1 ...]
+#              [--extra "pkg1 -pkg2"] [-c <config-file>] [CPKG_A=1,CPKG_B=1 ...]
 set -eu
 
 # Environment axes (peer level)
 PACKAGE_VERSION="${PACKAGE_VERSION:-25}"
 HAS_KMOD="${HAS_KMOD:-1}"
 FORMAT="ib"
-LIST_QFEEDS=0
 
 # Extracted base macros (default 1 for backward compatibility with existing configs)
 CPKG_LUCI="${CPKG_LUCI:-1}"
 CPKG_DIY_BASE="${CPKG_DIY_BASE:-1}"
 CPKG_SS="${CPKG_SS:-1}"
-
-# Feature macros (original 11)
-CPKG_NET_DRIVER="${CPKG_NET_DRIVER:-0}"
-CPKG_WIRELESS_EXTRA="${CPKG_WIRELESS_EXTRA:-0}"
-CPKG_DISK="${CPKG_DISK:-0}"
-CPKG_USB="${CPKG_USB:-0}"
-CPKG_SMB="${CPKG_SMB:-0}"
-CPKG_QEMU="${CPKG_QEMU:-0}"
-CPKG_PODMAN="${CPKG_PODMAN:-0}"
-CPKG_L2TP="${CPKG_L2TP:-0}"
-CPKG_TCPTUN="${CPKG_TCPTUN:-0}"
-CPKG_NET_SERVICE="${CPKG_NET_SERVICE:-0}"
-CPKG_TOOLS="${CPKG_TOOLS:-0}"
 
 # Final manual supplement / override (exempt from HAS_KMOD filtering)
 EXTRA_PKGS="${EXTRA_PKGS:-}"
@@ -39,10 +24,8 @@ apply_kv() {
 	k="${1%%=*}"; v="${1#*=}"
 	case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
 	case "$k" in
-		CPKG_LUCI|CPKG_DIY_BASE|CPKG_SS|\
-		CPKG_NET_DRIVER|CPKG_WIRELESS_EXTRA|CPKG_DISK|CPKG_USB|CPKG_SMB|\
-		CPKG_QEMU|CPKG_PODMAN|CPKG_L2TP|CPKG_TCPTUN|CPKG_NET_SERVICE|CPKG_TOOLS|\
-		PACKAGE_VERSION|HAS_KMOD)
+		CPKG_*|PACKAGE_VERSION|HAS_KMOD)
+			case "$k" in *[!A-Z0-9_]*) echo "ERROR: invalid key: '$k'" >&2; exit 1 ;; esac
 			case "$v" in ''|*[!0-9]*) echo "ERROR: non-numeric value for $k: '$v'" >&2; exit 1 ;; esac
 			eval "$k=\$v"
 			;;
@@ -81,26 +64,11 @@ while [ $# -gt 0 ]; do
 		--kmod|--with-kmod) HAS_KMOD="$2"; shift 2 ;;
 		--format)           FORMAT="$2"; shift 2 ;;
 		--extra)            EXTRA_PKGS="${EXTRA_PKGS:+$EXTRA_PKGS }$2"; shift 2 ;;
-		--list-qfeeds)      LIST_QFEEDS=1; shift ;;
 		-c|--config)        load_cfg "$2"; shift 2 ;;
 		*=*)                apply_kv_list "$1"; shift ;;
 		*)                  echo "ERROR: unknown argument: $1" >&2; exit 1 ;;
 	esac
 done
-
-# Emit version-matched op.oooe.top custom package names (for install.sh --upgrade)
-if [ "$LIST_QFEEDS" -eq 1 ]; then
-	if [ "$PACKAGE_VERSION" -ge 19 ]; then ss_i18n="luci-i18n-shadowsocksx-zh-cn"
-	else ss_i18n="luci-i18n-shadowsocksx-zh_Hans"; fi
-	if [ "$PACKAGE_VERSION" -ge 23 ]; then ss_rules="shadowsocksx-rules-nftables"
-	else ss_rules="shadowsocksx-rules-iptables"; fi
-	for p in basekeep dnsmultizone easydeamon findfile intraportmap \
-		luci-app-shadowsocksx "$ss_i18n" mlocate quictun \
-		shadowsocksx-libev "$ss_rules"; do
-		printf '%s\n' "$p"
-	done
-	exit 0
-fi
 
 PKGS=""
 add() { for p in "$@"; do PKGS="$PKGS $p"; done; }
@@ -131,13 +99,13 @@ if [ "$CPKG_SS" -ne 0 ] && [ "$HAS_KMOD" -ne 0 ]; then
 fi
 
 # Net drivers
-if [ "$CPKG_NET_DRIVER" -ne 0 ]; then
+if [ "${CPKG_NET_DRIVER:-0}" -ne 0 ]; then
 	add kmod-igb
 	[ "$PACKAGE_VERSION" -ge 21 ] && add kmod-igc
 fi
 
 # Extra wireless drivers & firmware
-if [ "$CPKG_WIRELESS_EXTRA" -ne 0 ]; then
+if [ "${CPKG_WIRELESS_EXTRA:-0}" -ne 0 ]; then
 	if [ "$PACKAGE_VERSION" -ge 23 ]; then   add wpad-basic-mbedtls
 	elif [ "$PACKAGE_VERSION" -ge 21 ]; then add wpad-basic-wolfssl
 	elif [ "$PACKAGE_VERSION" -ge 19 ]; then add wpad-basic
@@ -150,7 +118,7 @@ if [ "$CPKG_WIRELESS_EXTRA" -ne 0 ]; then
 fi
 
 # Disk & filesystems + hd-idle + findfile/mlocate
-if [ "$CPKG_DISK" -ne 0 ]; then
+if [ "${CPKG_DISK:-0}" -ne 0 ]; then
 	add fdisk e2fsprogs smartmontools fstrim hdparm blkid block-mount \
 		kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 ntfs-3g
 	[ "$PACKAGE_VERSION" -ge 21 ] && add parted
@@ -158,37 +126,37 @@ if [ "$CPKG_DISK" -ne 0 ]; then
 fi
 
 # USB storage & USB cellular/tethering NICs
-if [ "$CPKG_USB" -ne 0 ]; then
+if [ "${CPKG_USB:-0}" -ne 0 ]; then
 	add kmod-usb-storage kmod-usb-storage-extras kmod-usb-storage-uas \
 		kmod-usb-net kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-net-cdc-ncm
 fi
 
 # Samba
-if [ "$CPKG_SMB" -ne 0 ]; then
+if [ "${CPKG_SMB:-0}" -ne 0 ]; then
 	add shadow-useradd
 	if [ "$PACKAGE_VERSION" -ge 21 ]; then add samba4-server; else add samba36-server; fi
 fi
 
 # Podman
-[ "$CPKG_PODMAN" -ne 0 ] && add podman
+[ "${CPKG_PODMAN:-0}" -ne 0 ] && add podman
 
 # L2TP / IPsec
-if [ "$CPKG_L2TP" -ne 0 ]; then
+if [ "${CPKG_L2TP:-0}" -ne 0 ]; then
 	add xl2tpd strongswan-minimal strongswan-mod-des kmod-crypto-rng kmod-crypto-sha256
 fi
 
 # QUIC tunnel
-[ "$CPKG_TCPTUN" -ne 0 ] && add quictun
+[ "${CPKG_TCPTUN:-0}" -ne 0 ] && add quictun
 
 # QEMU / KVM (TCG software emulation works without kmod; tun/kvm skipped when HAS_KMOD=0)
-if [ "$CPKG_QEMU" -ge 1 ]; then
+if [ "${CPKG_QEMU:-0}" -ge 1 ]; then
 	add qemu-x86_64-softmmu qemu-bridge-helper kmod-tun
 	[ "$PACKAGE_VERSION" -ge 19 ] && add qemu-img
 fi
-[ "$CPKG_QEMU" -ge 2 ] && add kmod-kvm-intel kmod-kvm-amd
+[ "${CPKG_QEMU:-0}" -ge 2 ] && add kmod-kvm-intel kmod-kvm-amd
 
 # Network services: wireguard, wol, ddns, socat, natmap, intraportmap
-if [ "$CPKG_NET_SERVICE" -ne 0 ]; then
+if [ "${CPKG_NET_SERVICE:-0}" -ne 0 ]; then
 	add luci-proto-wireguard qrencode luci-app-wol luci-i18n-wol-zh-cn \
 		luci-app-ddns ca-certificates luci-i18n-ddns-zh-cn socat
 	[ "$PACKAGE_VERSION" -ge 21 ] && add ddns-scripts-cloudflare
@@ -198,7 +166,7 @@ if [ "$CPKG_NET_SERVICE" -ne 0 ]; then
 fi
 
 # Diagnostics & QoS tools
-if [ "$CPKG_TOOLS" -ne 0 ]; then
+if [ "${CPKG_TOOLS:-0}" -ne 0 ]; then
 	add lm-sensors tcpdump ss tc kmod-netem kmod-ifb
 	if [ "$PACKAGE_VERSION" -ge 22 ]; then add kmod-sched-prio; else add kmod-sched; fi
 fi

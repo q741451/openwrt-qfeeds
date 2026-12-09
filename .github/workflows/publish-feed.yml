@@ -161,6 +161,8 @@ jobs:
             mkdir -p "dist/${fmt}/${arch}"
             cp -a "$d"/. "dist/${fmt}/${arch}/"
           done
+          # Auto-generate authoritative package list from built ipk index for install.sh --upgrade
+          awk '/^Package: /{print $2}' dist/ipk/x86_64/Packages | sort -u > dist/packages.txt
           cat > dist/index.html <<'HTML'
           <!doctype html>
           <meta charset="utf-8">

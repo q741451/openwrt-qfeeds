@@ -168,19 +168,9 @@ if [ "$MODE" = "repo-only" ]; then
 	exit 0
 fi
 
-# 3. Locate or fetch resolve.sh
+# 3. Temp dir & installed check helper
 TMP_DIR="$(mktemp -d /tmp/qfeeds.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
-
-if [ -n "$RESOLVE_LOCAL" ]; then
-	RESOLVE_SH="$RESOLVE_LOCAL"
-elif [ -f "$(dirname "$0")/../profiles/resolve.sh" ]; then
-	RESOLVE_SH="$(dirname "$0")/../profiles/resolve.sh"
-else
-	RESOLVE_SH="$TMP_DIR/resolve.sh"
-	fetch "${BASE_URL}/resolve.sh" "$RESOLVE_SH"
-	chmod +x "$RESOLVE_SH"
-fi
 
 is_installed() {
 	if [ "$PM" = "apk" ]; then
@@ -190,15 +180,17 @@ is_installed() {
 	fi
 }
 
-# 4a. Upgrade-only mode: upgrade ONLY already-installed op.oooe.top packages
+# 4a. Upgrade-only mode: read auto-generated packages.txt from op.oooe.top and upgrade ONLY installed ones
 if [ "$MODE" = "upgrade" ]; then
-	ALL_QPKGS="$(sh "$RESOLVE_SH" --ver "$VER" --list-qfeeds)"
+	PKG_INDEX="$TMP_DIR/packages.txt"
+	fetch "${BASE_URL}/packages.txt" "$PKG_INDEX"
 	TO_UPGRADE=""
-	for p in $ALL_QPKGS; do
+	while IFS= read -r p || [ -n "$p" ]; do
+		[ -n "$p" ] || continue
 		if is_installed "$p"; then
 			TO_UPGRADE="${TO_UPGRADE:+$TO_UPGRADE }$p"
 		fi
-	done
+	done < "$PKG_INDEX"
 	if [ -z "$TO_UPGRADE" ]; then
 		echo "==> No qfeeds packages currently installed; nothing to upgrade."
 		exit 0
@@ -211,6 +203,17 @@ if [ "$MODE" = "upgrade" ]; then
 	fi
 	echo "==> Upgrade complete."
 	exit 0
+fi
+
+# 4b. Locate or fetch resolve.sh for install mode
+if [ -n "$RESOLVE_LOCAL" ]; then
+	RESOLVE_SH="$RESOLVE_LOCAL"
+elif [ -f "$(dirname "$0")/../profiles/resolve.sh" ]; then
+	RESOLVE_SH="$(dirname "$0")/../profiles/resolve.sh"
+else
+	RESOLVE_SH="$TMP_DIR/resolve.sh"
+	fetch "${BASE_URL}/resolve.sh" "$RESOLVE_SH"
+	chmod +x "$RESOLVE_SH"
 fi
 
 # 4b. Install mode: resolve deterministic package list from preset / config / macros
