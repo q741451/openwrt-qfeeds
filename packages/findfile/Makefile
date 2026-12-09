@@ -19,7 +19,6 @@ define Package/findfile/Default
   TITLE:=findfile
   SECTION:=utils
   CATEGORY:=Utilities
-  PKGARCH:=all
   DEPENDS:=+mlocate
 endef
 
@@ -36,6 +35,9 @@ define Package/findfile/conffiles
 endef
 
 ###### *************************************************************************
+
+TARGET_CFLAGS += -fno-pie -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables
+TARGET_LDFLAGS += -no-pie -static -Wl,--gc-sections
 
 define Package/findfile/install
 	$(INSTALL_DIR)  $(1)/etc $(1)/www/cgi-bin $(1)/www/find-file/css $(1)/lib/upgrade/keep.d

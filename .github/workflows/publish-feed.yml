@@ -83,7 +83,7 @@ jobs:
 
           cat > .config <<'EOF'
           CONFIG_ALL_NONSHARED=n
-          CONFIG_ALL=n
+          CONFIG_ALL=y
           CONFIG_LUCI_LANG_zh_Hans=y
           EOF
 
@@ -113,6 +113,9 @@ jobs:
 
           FEED_DIR="bin/packages/${{ matrix.arch }}/qfeeds"
           [ -d "$FEED_DIR" ] || { echo "ERROR: missing $FEED_DIR" >&2; find bin -maxdepth 4; exit 1; }
+          CNT="$(find "$FEED_DIR" -maxdepth 1 -name "*.${{ matrix.fmt }}" | wc -l)"
+          echo "Built $CNT .${{ matrix.fmt }} packages in $FEED_DIR"
+          [ "$CNT" -ge 10 ] || { echo "ERROR: expected >=10 .${{ matrix.fmt }} packages, got $CNT" >&2; ls -la "$FEED_DIR"; exit 1; }
           mkdir -p "${{ github.workspace }}/out/${{ matrix.fmt }}/${{ matrix.arch }}"
           cp -a "$FEED_DIR"/. "${{ github.workspace }}/out/${{ matrix.fmt }}/${{ matrix.arch }}/"
           ls -lh "${{ github.workspace }}/out/${{ matrix.fmt }}/${{ matrix.arch }}"
