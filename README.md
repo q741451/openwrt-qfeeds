@@ -38,8 +38,9 @@ make defconfig
 ## 3. Package Selector (`profiles/resolve.sh`)
 
 ```sh
-profiles/resolve.sh --ver 25 --format ib "CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
-profiles/resolve.sh --ver 25 --format dotcfg "CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
-profiles/resolve.sh --ver 25 --format apk --with-kmod 0 "CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
-profiles/resolve.sh --ver 24 --format opkg "CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
+profiles/resolve.sh --ver 25 --feed 2 --format ib "CPKG_LUCI=1,CPKG_DIY_BASE=1,CPKG_SS=2,CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
+profiles/resolve.sh --ver 25 --feed 2 --format dotcfg "CPKG_LUCI=1,CPKG_DIY_BASE=1,CPKG_SS=2,CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
+profiles/resolve.sh --ver 25 --feed 1 --format apk "CPKG_DIY_BASE=1,CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
+profiles/resolve.sh --ver 25 --feed 0 --format apk "CPKG_DIY_BASE=1,CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
+profiles/resolve.sh --ver 24 --feed 2 --format opkg "CPKG_LUCI=1,CPKG_DIY_BASE=1,CPKG_SS=2,CPKG_TCPTUN=1,CPKG_NET_SERVICE=1"
 ```

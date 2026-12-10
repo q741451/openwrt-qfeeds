@@ -1,15 +1,20 @@
 #!/bin/sh
-# Resolve environment axes (PACKAGE_VERSION, HAS_KMOD) + CPKG_* macros + EXTRA_PKGS
+# Resolve environment axes (PACKAGE_VERSION, OFFICIAL_FEED) + CPKG_* macros + EXTRA_PKGS
 # into a deterministic OpenWrt package list. Pure POSIX /bin/sh (CI & BusyBox ash).
 # All CPKG_* macros default to 0 (explicit opt-in, zero hidden defaults).
 #
+# OFFICIAL_FEED levels (progressive):
+#   0 = no official feed (only op.oooe.top DIY packages + EXTRA_PKGS)
+#   1 = official user-space feed only, no kmod (e.g. MU300 / custom kernel)
+#   2 = full official feed including kmod (default; ImageBuilder / source / official)
+#
 # Usage:
-#   resolve.sh [--ver N] [--kmod 1|0] [--format ib|dotcfg|apk|opkg|list]
+#   resolve.sh [--ver N] [--feed 0|1|2] [--format ib|dotcfg|apk|opkg|list]
 #              [--extra "pkg1 -pkg2"] [CPKG_A=1,CPKG_B=1 ...]
 set -eu
 
 PACKAGE_VERSION="${PACKAGE_VERSION:-25}"
-HAS_KMOD="${HAS_KMOD:-1}"
+OFFICIAL_FEED="${OFFICIAL_FEED:-2}"
 FORMAT="ib"
 EXTRA_PKGS="${EXTRA_PKGS:-}"
 
@@ -19,7 +24,7 @@ apply_kv_list() {
 		[ -n "$item" ] || continue
 		k="${item%%=*}"; v="${item#*=}"
 		case "$k" in
-			CPKG_*|PACKAGE_VERSION|HAS_KMOD)
+			CPKG_*|PACKAGE_VERSION|OFFICIAL_FEED)
 				case "$k" in *[!A-Z0-9_]*) echo "ERROR: invalid key: '$k'" >&2; exit 1 ;; esac
 				case "$v" in ''|*[!0-9]*) echo "ERROR: non-numeric value for $k: '$v'" >&2; exit 1 ;; esac
 				eval "$k=\$v"
@@ -31,19 +36,22 @@ apply_kv_list() {
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--ver)              PACKAGE_VERSION="$2"; shift 2 ;;
-		--kmod|--with-kmod) HAS_KMOD="$2"; shift 2 ;;
-		--format)           FORMAT="$2"; shift 2 ;;
-		--extra)            EXTRA_PKGS="${EXTRA_PKGS:+$EXTRA_PKGS }$2"; shift 2 ;;
-		*=*)                apply_kv_list "$1"; shift ;;
-		*)                  echo "ERROR: unknown argument: $1" >&2; exit 1 ;;
+		--ver)    PACKAGE_VERSION="$2"; shift 2 ;;
+		--feed)   OFFICIAL_FEED="$2"; shift 2 ;;
+		--format) FORMAT="$2"; shift 2 ;;
+		--extra)  EXTRA_PKGS="${EXTRA_PKGS:+$EXTRA_PKGS }$2"; shift 2 ;;
+		*=*)      apply_kv_list "$1"; shift ;;
+		*)        echo "ERROR: unknown argument: $1" >&2; exit 1 ;;
 	esac
 done
 
 PKGS=""
-add() { for p in "$@"; do PKGS="$PKGS $p"; done; }
+# add: official feed packages (skipped when OFFICIAL_FEED=0)
+add()  { [ "$OFFICIAL_FEED" -eq 0 ] && return 0; for p in "$@"; do PKGS="$PKGS $p"; done; }
+# addq: op.oooe.top DIY packages (always available even when OFFICIAL_FEED=0)
+addq() { for p in "$@"; do PKGS="$PKGS $p"; done; }
 
-# 1. LuCI + Chinese (allowed under HAS_KMOD=0 since OpenWrt images ship with firewall)
+# 1. LuCI + Chinese (allowed under OFFICIAL_FEED>=1 since OpenWrt images ship with firewall)
 if [ "${CPKG_LUCI:-0}" -ne 0 ]; then
 	add luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
 	[ "$PACKAGE_VERSION" -ge 19 ] && [ "$PACKAGE_VERSION" -le 23 ] && add luci-i18n-opkg-zh-cn
@@ -51,24 +59,26 @@ if [ "${CPKG_LUCI:-0}" -ne 0 ]; then
 fi
 
 # 2. DIY base keep/daemon helpers (pure shell, kernel-independent)
-[ "${CPKG_DIY_BASE:-0}" -ne 0 ] && add basekeep easydeamon
+[ "${CPKG_DIY_BASE:-0}" -ne 0 ] && addq basekeep easydeamon
 
-# 3. Transparent proxy SS suite (requires kernel TPROXY capability)
+# 3. Transparent proxy SS suite (requires kernel TPROXY capability: OFFICIAL_FEED=2)
 #    =1: core SS + rules + TPROXY kmod + dnsmultizone (no dnsmasq-full domain-set routing)
 #    =2: full (adds -dnsmasq + dnsmasq-full for domain-based nftset/ipset routing)
-if [ "${CPKG_SS:-0}" -ge 1 ] && [ "$HAS_KMOD" -ne 0 ]; then
+if [ "${CPKG_SS:-0}" -ge 1 ] && [ "$OFFICIAL_FEED" -ge 2 ]; then
 	[ "${CPKG_SS:-0}" -ge 2 ] && add -dnsmasq dnsmasq-full
-	add luci-app-shadowsocksx shadowsocksx-libev
-	if [ "$PACKAGE_VERSION" -ge 19 ]; then add luci-i18n-shadowsocksx-zh-cn
-	else add luci-i18n-shadowsocksx-zh_Hans; fi
+	addq luci-app-shadowsocksx shadowsocksx-libev
+	if [ "$PACKAGE_VERSION" -ge 19 ]; then addq luci-i18n-shadowsocksx-zh-cn
+	else addq luci-i18n-shadowsocksx-zh_Hans; fi
 	if [ "$PACKAGE_VERSION" -ge 23 ]; then
-		add shadowsocksx-rules-nftables kmod-nft-tproxy kmod-nft-nat
+		addq shadowsocksx-rules-nftables
+		add kmod-nft-tproxy kmod-nft-nat
 	else
-		add shadowsocksx-rules-iptables ipset iptables-mod-tproxy kmod-ipt-nat kmod-ipt-nat6 \
+		addq shadowsocksx-rules-iptables
+		add ipset iptables-mod-tproxy kmod-ipt-nat kmod-ipt-nat6 \
 			iptables-mod-extra iptables-mod-conntrack-extra
 		[ "$PACKAGE_VERSION" -ge 22 ] && add ip6tables-zz-legacy
 	fi
-	add dnsmultizone
+	addq dnsmultizone
 fi
 
 # Net drivers
@@ -95,7 +105,8 @@ if [ "${CPKG_DISK:-0}" -ne 0 ]; then
 	add fdisk e2fsprogs smartmontools fstrim hdparm blkid block-mount \
 		kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 ntfs-3g
 	[ "$PACKAGE_VERSION" -ge 21 ] && add parted
-	add luci-app-hd-idle luci-i18n-hd-idle-zh-cn findfile mlocate
+	add luci-app-hd-idle luci-i18n-hd-idle-zh-cn
+	addq findfile mlocate
 fi
 
 # USB storage & USB cellular/tethering NICs
@@ -119,9 +130,9 @@ if [ "${CPKG_L2TP:-0}" -ne 0 ]; then
 fi
 
 # QUIC tunnel
-[ "${CPKG_TCPTUN:-0}" -ne 0 ] && add quictun
+[ "${CPKG_TCPTUN:-0}" -ne 0 ] && addq quictun
 
-# QEMU / KVM (TCG software emulation works without kmod; tun/kvm skipped when HAS_KMOD=0)
+# QEMU / KVM (TCG software emulation works at OFFICIAL_FEED=1; tun/kvm require OFFICIAL_FEED=2)
 if [ "${CPKG_QEMU:-0}" -ge 1 ]; then
 	add qemu-x86_64-softmmu qemu-bridge-helper kmod-tun
 	[ "$PACKAGE_VERSION" -ge 19 ] && add qemu-img
@@ -135,7 +146,7 @@ if [ "${CPKG_NET_SERVICE:-0}" -ne 0 ]; then
 	[ "$PACKAGE_VERSION" -ge 21 ] && add ddns-scripts-cloudflare
 	[ "$PACKAGE_VERSION" -ge 22 ] && add ddns-scripts-dnspod natmap luci-app-natmap
 	[ "$PACKAGE_VERSION" -ge 23 ] && add luci-i18n-natmap-zh-cn
-	add intraportmap
+	addq intraportmap
 fi
 
 # Diagnostics & QoS tools
@@ -144,11 +155,11 @@ if [ "${CPKG_TOOLS:-0}" -ne 0 ]; then
 	if [ "$PACKAGE_VERSION" -ge 22 ]; then add kmod-sched-prio; else add kmod-sched; fi
 fi
 
-# Filter kmod-dependent packages (verified against OpenWrt 24.10 & 25.12) when HAS_KMOD=0
+# Filter kmod-dependent packages (verified against OpenWrt 24.10 & 25.12) when OFFICIAL_FEED<2
 FILTERED=""
 SEEN=" "
 for p in $PKGS; do
-	if [ "$HAS_KMOD" -eq 0 ]; then
+	if [ "$OFFICIAL_FEED" -lt 2 ]; then
 		case "$p" in
 			kmod-*|-kmod-*|ss|tc|luci-proto-wireguard|qrencode|ath10k-firmware-qca6174|\
 			ipset|iptables-mod-*|ntfs-3g|podman|xl2tpd|strongswan-*) continue ;;
@@ -159,7 +170,7 @@ for p in $PKGS; do
 	FILTERED="${FILTERED:+$FILTERED }$p"
 done
 
-# Apply final EXTRA_PKGS supplement / override (exempt from HAS_KMOD filtering)
+# Apply final EXTRA_PKGS supplement / override (exempt from OFFICIAL_FEED filtering)
 for p in $EXTRA_PKGS; do
 	case "$p" in
 		-*)

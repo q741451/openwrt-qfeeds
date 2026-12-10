@@ -31,6 +31,19 @@ is_installed() {
 	else opkg list-installed "$1" 2>/dev/null | grep -q "^${1} "; fi
 }
 
+# Build isolated opkg config pointing ONLY to op.oooe.top (avoids hanging on blocked official feeds)
+make_opkg_qfeeds_conf() {
+	qline="$(grep '^src/gz qfeeds ' /etc/opkg/customfeeds.conf 2>/dev/null | head -n 1 || true)"
+	[ -n "$qline" ] || qline="src/gz qfeeds ${BASE_URL}/ipk/${ARCH_OP}"
+	cat > "$TMP_DIR/opkg-qfeeds.conf" <<EOF
+dest root /
+dest ram /tmp
+lists_dir ext /var/opkg-lists
+option overlay_root /overlay
+$qline
+EOF
+}
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--repo-only) MODE="repo-only"; shift ;;
@@ -46,10 +59,15 @@ done
 TMP_DIR="$(mktemp -d /tmp/qfeeds.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Upgrade-only mode: upgrade ONLY already-installed op.oooe.top packages
+# Upgrade-only mode: isolated to op.oooe.top only (never hangs on official feeds)
 if [ "$MODE" = "upgrade" ]; then
 	if command -v apk >/dev/null 2>&1; then PM="apk"; else PM="opkg"; fi
-	run "$PM" update || echo "WARN: $PM update had unreachable feeds; continuing..."
+	if [ "$PM" = "apk" ]; then
+		run apk --repositories-file /etc/apk/repositories.d/qfeeds.list update
+	else
+		ARCH_OP=""; make_opkg_qfeeds_conf
+		run opkg -f "$TMP_DIR/opkg-qfeeds.conf" update
+	fi
 	fetch "${BASE_URL}/packages.txt" "$TMP_DIR/packages.txt"
 	TO_UPGRADE=""
 	while IFS= read -r p || [ -n "$p" ]; do
@@ -58,7 +76,8 @@ if [ "$MODE" = "upgrade" ]; then
 	done < "$TMP_DIR/packages.txt"
 	if [ -z "$TO_UPGRADE" ]; then echo "==> No qfeeds packages installed."; exit 0; fi
 	echo "==> Upgrading: $TO_UPGRADE"
-	if [ "$PM" = "apk" ]; then run apk add -u $TO_UPGRADE; else run opkg upgrade $TO_UPGRADE; fi
+	if [ "$PM" = "apk" ]; then run apk --repositories-file /etc/apk/repositories.d/qfeeds.list add -u $TO_UPGRADE
+	else run opkg -f "$TMP_DIR/opkg-qfeeds.conf" upgrade $TO_UPGRADE; fi
 	exit 0
 fi
 
@@ -75,13 +94,13 @@ else
 	echo "ERROR: specify -p <preset>, -c <config>, or --upgrade" >&2; usage >&2; exit 1
 fi
 
-ARCH_OP=""; PACKAGE_VERSION=""; HAS_KMOD=1; CPKG_MACROS=""; EXTRA_PKGS=""
+ARCH_OP=""; PACKAGE_VERSION=""; OFFICIAL_FEED=2; CPKG_MACROS=""; EXTRA_PKGS=""
 . "$CFG"
 if [ -z "$ARCH_OP" ] || [ -z "$PACKAGE_VERSION" ]; then
 	echo "ERROR: ARCH_OP and PACKAGE_VERSION are required in config" >&2; exit 1
 fi
 if [ "$PACKAGE_VERSION" -ge 25 ]; then PM="apk"; else PM="opkg"; fi
-echo "==> Profile: pm=$PM arch=$ARCH_OP ver=$PACKAGE_VERSION kmod=$HAS_KMOD mode=$MODE"
+echo "==> Profile: pm=$PM arch=$ARCH_OP ver=$PACKAGE_VERSION feed=$OFFICIAL_FEED mode=$MODE"
 
 # Configure op.oooe.top signing key & feed (persisted across sysupgrade)
 persist() {
@@ -108,13 +127,24 @@ else
 		persist "$KEY"; persist "$REPO"
 	fi
 fi
-run "$PM" update || echo "WARN: $PM update had unreachable feeds; continuing..."
+
+# When OFFICIAL_FEED=0, isolate package manager to op.oooe.top only (no official feed hangs)
+if [ "$OFFICIAL_FEED" -eq 0 ]; then
+	if [ "$PM" = "apk" ]; then
+		run apk --repositories-file /etc/apk/repositories.d/qfeeds.list update
+	else
+		make_opkg_qfeeds_conf
+		run opkg -f "$TMP_DIR/opkg-qfeeds.conf" update
+	fi
+else
+	run "$PM" update || echo "WARN: $PM update had unreachable feeds; continuing..."
+fi
 if [ "$MODE" = "repo-only" ]; then exit 0; fi
 
 # Resolve package list via resolve.sh and apply
 RESOLVE="${QFEEDS_RESOLVE:-$TMP_DIR/resolve.sh}"
 if [ ! -f "$RESOLVE" ]; then fetch "${BASE_URL}/resolve.sh" "$RESOLVE"; fi
-set -- --ver "$PACKAGE_VERSION" --kmod "$HAS_KMOD" --format list
+set -- --ver "$PACKAGE_VERSION" --feed "$OFFICIAL_FEED" --format list
 if [ -n "$EXTRA_PKGS" ]; then set -- "$@" --extra "$EXTRA_PKGS"; fi
 if [ -n "$CPKG_MACROS" ]; then set -- "$@" "$CPKG_MACROS"; fi
 PKG_LIST="$(sh "$RESOLVE" "$@")"
@@ -134,7 +164,19 @@ done
 
 if [ -n "$ADDS" ]; then
 	echo "==> Installing: $ADDS"
-	if [ "$PM" = "apk" ]; then run apk add -u $ADDS; else run opkg install $ADDS; fi
+	if [ "$PM" = "apk" ]; then
+		if [ "$OFFICIAL_FEED" -eq 0 ]; then
+			run apk --repositories-file /etc/apk/repositories.d/qfeeds.list add -u $ADDS
+		else
+			run apk add -u $ADDS
+		fi
+	else
+		if [ "$OFFICIAL_FEED" -eq 0 ]; then
+			run opkg -f "$TMP_DIR/opkg-qfeeds.conf" install $ADDS
+		else
+			run opkg install $ADDS
+		fi
+	fi
 fi
 
 case " $ADDS " in *" shadowsocksx-libev "*) if [ -x /etc/init.d/shadowsocks ]; then run /etc/init.d/shadowsocks enable; fi ;; esac
