@@ -10,7 +10,7 @@ MODE="install"; PRESET=""; CONFIG_SRC=""; DRY_RUN=0
 usage() {
 	cat <<'EOF'
 Usage:
-  wget -qO- https://op.oooe.top/install.sh | sh -s -- -p <preset>      (e.g. MU300)
+  wget -qO- https://op.oooe.top/install.sh | sh -s -- -p <preset>      (e.g. DEF_MINI, 25_MINI, 25_MU300)
   wget -qO- https://op.oooe.top/install.sh | sh -s -- -c <config|url>
   wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only -p <preset>
   wget -qO- https://op.oooe.top/install.sh | sh -s -- --upgrade
@@ -97,7 +97,16 @@ fi
 ARCH_OP=""; PACKAGE_VERSION=""; OFFICIAL_FEED=2; CPKG_MACROS=""; EXTRA_PKGS=""
 . "$CFG"
 if [ -z "$ARCH_OP" ] || [ -z "$PACKAGE_VERSION" ]; then
-	echo "ERROR: ARCH_OP and PACKAGE_VERSION are required in config" >&2; exit 1
+	[ -r /etc/openwrt_release ] && . /etc/openwrt_release
+	[ -n "$ARCH_OP" ] || ARCH_OP="${DISTRIB_ARCH:-}"
+	if [ -z "$PACKAGE_VERSION" ]; then
+		case "${DISTRIB_RELEASE:-}" in
+			[0-9][0-9].*) PACKAGE_VERSION="${DISTRIB_RELEASE%%.*}" ;;
+		esac
+	fi
+fi
+if [ -z "$ARCH_OP" ] || [ -z "$PACKAGE_VERSION" ]; then
+	echo "ERROR: ARCH_OP and PACKAGE_VERSION are required (auto-detect failed)" >&2; exit 1
 fi
 if [ "$PACKAGE_VERSION" -ge 25 ]; then PM="apk"; else PM="opkg"; fi
 echo "==> Profile: pm=$PM arch=$ARCH_OP ver=$PACKAGE_VERSION feed=$OFFICIAL_FEED mode=$MODE"
