@@ -4,7 +4,7 @@
 # All CPKG_* macros default to 0 (explicit opt-in, zero hidden defaults).
 #
 # OFFICIAL_FEED levels (progressive):
-#   0 = no official feed (only op.oooe.top DIY packages + EXTRA_PKGS)
+#   0 = no official feed (only qfeeds DIY packages + EXTRA_PKGS)
 #   1 = official user-space feed only, no kmod (e.g. MU300 / custom kernel)
 #   2 = full official feed including kmod (default; ImageBuilder / source / official)
 #
@@ -48,7 +48,7 @@ done
 PKGS=""
 # add: official feed packages (skipped when OFFICIAL_FEED=0)
 add()  { [ "$OFFICIAL_FEED" -eq 0 ] && return 0; for p in "$@"; do PKGS="$PKGS $p"; done; }
-# addq: op.oooe.top DIY packages (always available even when OFFICIAL_FEED=0)
+# addq: qfeeds DIY packages (always available even when OFFICIAL_FEED=0)
 addq() { for p in "$@"; do PKGS="$PKGS $p"; done; }
 
 # 1. LuCI + Chinese (allowed under OFFICIAL_FEED>=1 since OpenWrt images ship with firewall)

@@ -1,6 +1,6 @@
 # openwrt-qfeeds
 
-Zero-compile static OpenWrt package feed + cross-version package selector (`profiles/resolve.sh`) + Cloudflare Pages binary repository (`https://op.oooe.top/`).
+Zero-compile static OpenWrt package feed + cross-version package selector (`profiles/resolve.sh`) + Cloudflare Pages binary repository.
 
 ## 1. Use as a Source Feed (in OpenWrt / Forked Source Trees)
 
@@ -19,19 +19,25 @@ feeds/qfeeds/profiles/resolve.sh --ver 25 --format dotcfg "CPKG_TCPTUN=1,CPKG_NE
 make defconfig
 ```
 
-## 2. Use as a Binary Feed (`https://op.oooe.top/`)
+## 2. Use as a Binary Feed
 
-- **OpenWrt 25.x+ (`apk`)**:
+Set the GitHub Actions repository variable `FEED_BASE_URL` (e.g. `https://op.example.com`) so CI injects your domain into `dist/install.sh` and `dist/index.html` at publish time.
+
+- **One-liner installer**:
+  ```sh
+  wget -qO- https://<your-feed-url>/install.sh | sh -s -- -p DEF_MINI
+  ```
+- **Manual OpenWrt 25.x+ (`apk`)**:
   ```sh
   . /etc/openwrt_release
-  wget -O /etc/apk/keys/qfeeds.pem https://op.oooe.top/keys/qfeeds.pem
-  echo "https://op.oooe.top/apk/${DISTRIB_ARCH}/packages.adb" > /etc/apk/repositories.d/qfeeds.list
+  wget -O /etc/apk/keys/qfeeds.pem https://<your-feed-url>/keys/qfeeds.pem
+  echo "https://<your-feed-url>/apk/${DISTRIB_ARCH}/packages.adb" > /etc/apk/repositories.d/qfeeds.list
   apk update
   ```
-- **OpenWrt 18.06 ~ 24.10 (`opkg`)**:
+- **Manual OpenWrt 18.06 ~ 24.10 (`opkg`)**:
   ```sh
-  wget -O /etc/opkg/keys/8ecefce8e3a52868 https://op.oooe.top/keys/8ecefce8e3a52868
-  echo "src/gz qfeeds https://op.oooe.top/ipk/<arch>" >> /etc/opkg/customfeeds.conf
+  wget -O /etc/opkg/keys/<usign-key-id> https://<your-feed-url>/keys/<usign-key-id>
+  echo "src/gz qfeeds https://<your-feed-url>/ipk/<arch>" >> /etc/opkg/customfeeds.conf
   opkg update
   ```
 

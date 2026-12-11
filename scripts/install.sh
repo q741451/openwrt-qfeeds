@@ -1,19 +1,19 @@
 #!/bin/sh
-# Minimal OpenWrt installer & updater for https://op.oooe.top/ (openwrt-qfeeds).
+# Minimal OpenWrt installer & updater for openwrt-qfeeds.
 # Pure POSIX /bin/sh. All target settings come explicitly from the profile config.
 set -eu
 
-BASE_URL="${QFEEDS_BASE_URL:-https://op.oooe.top}"
-USIGN_KEY_ID="8ecefce8e3a52868"
+BASE_URL="${QFEEDS_BASE_URL:-__FEED_BASE_URL__}"
+USIGN_KEY_ID="__USIGN_KEY_ID__"
 MODE="install"; PRESET=""; CONFIG_SRC=""; DRY_RUN=0
 
 usage() {
 	cat <<'EOF'
 Usage:
-  wget -qO- https://op.oooe.top/install.sh | sh -s -- -p <preset>      (e.g. DEF_MINI, 25_MINI, 25_MU300)
-  wget -qO- https://op.oooe.top/install.sh | sh -s -- -c <config|url>
-  wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only -p <preset>
-  wget -qO- https://op.oooe.top/install.sh | sh -s -- --upgrade
+  wget -qO- __FEED_BASE_URL__/install.sh | sh -s -- -p <preset>      (e.g. DEF_MINI, 25_MINI, 25_MU300)
+  wget -qO- __FEED_BASE_URL__/install.sh | sh -s -- -c <config|url>
+  wget -qO- __FEED_BASE_URL__/install.sh | sh -s -- --repo-only -p <preset>
+  wget -qO- __FEED_BASE_URL__/install.sh | sh -s -- --upgrade
 Options: --dry-run
 EOF
 }
@@ -31,7 +31,7 @@ is_installed() {
 	else opkg list-installed "$1" 2>/dev/null | grep -q "^${1} "; fi
 }
 
-# Build isolated opkg config pointing ONLY to op.oooe.top (avoids hanging on blocked official feeds)
+# Build isolated opkg config pointing ONLY to qfeeds (avoids hanging on blocked official feeds)
 make_opkg_qfeeds_conf() {
 	qline="$(grep '^src/gz qfeeds ' /etc/opkg/customfeeds.conf 2>/dev/null | head -n 1 || true)"
 	[ -n "$qline" ] || qline="src/gz qfeeds ${BASE_URL}/ipk/${ARCH_OP}"
@@ -56,10 +56,14 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+case "$BASE_URL" in
+	__*|'') echo "ERROR: BASE_URL not set; pass QFEEDS_BASE_URL=https://... or use CI-published install.sh" >&2; exit 1 ;;
+esac
+
 TMP_DIR="$(mktemp -d /tmp/qfeeds.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Upgrade-only mode: isolated to op.oooe.top only (never hangs on official feeds)
+# Upgrade-only mode: isolated to qfeeds only (never hangs on official feeds)
 if [ "$MODE" = "upgrade" ]; then
 	if command -v apk >/dev/null 2>&1; then PM="apk"; else PM="opkg"; fi
 	if [ "$PM" = "apk" ]; then
@@ -111,7 +115,7 @@ fi
 if [ "$PACKAGE_VERSION" -ge 25 ]; then PM="apk"; else PM="opkg"; fi
 echo "==> Profile: pm=$PM arch=$ARCH_OP ver=$PACKAGE_VERSION feed=$OFFICIAL_FEED mode=$MODE"
 
-# Configure op.oooe.top signing key & feed (persisted across sysupgrade)
+# Configure qfeeds signing key & feed (persisted across sysupgrade)
 persist() {
 	if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
 	grep -qxF "$1" /etc/sysupgrade.conf 2>/dev/null || echo "$1" >> /etc/sysupgrade.conf
@@ -137,7 +141,7 @@ else
 	fi
 fi
 
-# When OFFICIAL_FEED=0, isolate package manager to op.oooe.top only (no official feed hangs)
+# When OFFICIAL_FEED=0, isolate package manager to qfeeds only (no official feed hangs)
 if [ "$OFFICIAL_FEED" -eq 0 ]; then
 	if [ "$PM" = "apk" ]; then
 		run apk --repositories-file /etc/apk/repositories.d/qfeeds.list update

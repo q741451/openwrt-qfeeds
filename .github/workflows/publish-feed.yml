@@ -146,12 +146,21 @@ jobs:
           path: artifacts
 
       - name: Assemble dist/
+        env:
+          FEED_BASE_URL: ${{ vars.FEED_BASE_URL }}
         run: |
           set -euo pipefail
+          FEED_URL="${FEED_BASE_URL:-https://openwrt-qfeeds.pages.dev}"
+          FEED_URL="${FEED_URL%/}"
+          USIGN_KEY_ID="$(ls -1 keys | grep -E '^[0-9a-f]{16}$' | head -n 1)"
+          [ -n "$USIGN_KEY_ID" ] || { echo "ERROR: 16-hex usign key file not found in keys/" >&2; exit 1; }
           mkdir -p dist/keys dist/profiles
           cp -a keys/. dist/keys/
           cp -a profiles/resolve.sh dist/resolve.sh
-          cp -a scripts/install.sh dist/install.sh
+          sed -e "s|__FEED_BASE_URL__|${FEED_URL}|g" \
+              -e "s|__USIGN_KEY_ID__|${USIGN_KEY_ID}|g" \
+              scripts/install.sh > dist/install.sh
+          chmod +x dist/install.sh
           cp -a profiles/presets/. dist/profiles/
           for d in artifacts/feed-*; do
             base="$(basename "$d")"
@@ -163,7 +172,7 @@ jobs:
           done
           # Auto-generate authoritative package list from built ipk index for install.sh --upgrade
           zcat dist/ipk/x86_64/Packages.gz | awk '/^Package: /{print $2}' | sort -u > dist/packages.txt
-          cat > dist/index.html <<'HTML'
+          cat > dist/index.html <<HTML
           <!doctype html>
           <meta charset="utf-8">
           <title>openwrt-qfeeds</title>
@@ -179,19 +188,19 @@ jobs:
           <h2>Quick One-Liners (POSIX /bin/sh)</h2>
           <pre>
           # Standard OpenWrt release (auto-detect arch &amp; version, minimal LuCI + SS + quictun)
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- -p DEF_MINI
+          wget -qO- ${FEED_URL}/install.sh | sh -s -- -p DEF_MINI
 
           # OpenWrt 25.x / SNAPSHOT (auto-detect arch, minimal LuCI + SS + quictun)
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- -p 25_MINI
+          wget -qO- ${FEED_URL}/install.sh | sh -s -- -p 25_MINI
 
           # MU300 (OpenWrt 25.12, custom kernel without online kmod)
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- -p 25_MU300
+          wget -qO- ${FEED_URL}/install.sh | sh -s -- -p 25_MU300
 
-          # Configure op.oooe.top feed only
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- --repo-only -p DEF_MINI
+          # Configure qfeeds only
+          wget -qO- ${FEED_URL}/install.sh | sh -s -- --repo-only -p DEF_MINI
 
-          # Upgrade ONLY already-installed op.oooe.top packages
-          wget -qO- https://op.oooe.top/install.sh | sh -s -- --upgrade
+          # Upgrade ONLY already-installed qfeeds packages
+          wget -qO- ${FEED_URL}/install.sh | sh -s -- --upgrade
           </pre>
           HTML
           find dist -maxdepth 3 | sort
