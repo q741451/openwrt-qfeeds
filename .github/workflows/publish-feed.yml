@@ -30,11 +30,20 @@ jobs:
             arch: aarch64_cortex-a53
             sdk: https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst
           - fmt: apk
+            arch: aarch64_cortex-a72
+            sdk: https://downloads.openwrt.org/releases/25.12.6/targets/bcm27xx/bcm2711/openwrt-sdk-25.12.6-bcm27xx-bcm2711_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          - fmt: apk
+            arch: aarch64_cortex-a76
+            sdk: https://downloads.openwrt.org/releases/25.12.6/targets/bcm27xx/bcm2712/openwrt-sdk-25.12.6-bcm27xx-bcm2712_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          - fmt: apk
             arch: mipsel_24kc
             sdk: https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
           - fmt: apk
             arch: arm_cortex-a7_neon-vfpv4
             sdk: https://downloads.openwrt.org/releases/25.12.6/targets/ipq40xx/generic/openwrt-sdk-25.12.6-ipq40xx-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst
+          - fmt: apk
+            arch: arm_cortex-a15_neon-vfpv4
+            sdk: https://downloads.openwrt.org/releases/25.12.6/targets/ipq806x/generic/openwrt-sdk-25.12.6-ipq806x-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst
 
           # OpenWrt 24.10.8 -> ipk format (compatible with 18.06 ~ 24.10 & IMM 24.x)
           - fmt: ipk
@@ -47,11 +56,20 @@ jobs:
             arch: aarch64_cortex-a53
             sdk: https://downloads.openwrt.org/releases/24.10.8/targets/mediatek/filogic/openwrt-sdk-24.10.8-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64.tar.zst
           - fmt: ipk
+            arch: aarch64_cortex-a72
+            sdk: https://downloads.openwrt.org/releases/24.10.8/targets/bcm27xx/bcm2711/openwrt-sdk-24.10.8-bcm27xx-bcm2711_gcc-13.3.0_musl.Linux-x86_64.tar.zst
+          - fmt: ipk
+            arch: aarch64_cortex-a76
+            sdk: https://downloads.openwrt.org/releases/24.10.8/targets/bcm27xx/bcm2712/openwrt-sdk-24.10.8-bcm27xx-bcm2712_gcc-13.3.0_musl.Linux-x86_64.tar.zst
+          - fmt: ipk
             arch: mipsel_24kc
             sdk: https://downloads.openwrt.org/releases/24.10.8/targets/ramips/mt7621/openwrt-sdk-24.10.8-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst
           - fmt: ipk
             arch: arm_cortex-a7_neon-vfpv4
             sdk: https://downloads.openwrt.org/releases/24.10.8/targets/ipq40xx/generic/openwrt-sdk-24.10.8-ipq40xx-generic_gcc-13.3.0_musl_eabi.Linux-x86_64.tar.zst
+          - fmt: ipk
+            arch: arm_cortex-a15_neon-vfpv4
+            sdk: https://downloads.openwrt.org/releases/24.10.8/targets/ipq806x/generic/openwrt-sdk-24.10.8-ipq806x-generic_gcc-13.3.0_musl_eabi.Linux-x86_64.tar.zst
 
     steps:
       - name: Checkout
@@ -182,8 +200,8 @@ jobs:
             <li>Keys: <a href="/keys/qfeeds.pem">qfeeds.pem (apk)</a> / <a href="/keys/qfeeds.pub">qfeeds.pub (usign)</a></li>
             <li>Scripts: <a href="/install.sh">install.sh</a> / <a href="/resolve.sh">resolve.sh</a></li>
             <li>Presets: <a href="/profiles/DEF_MINI">DEF_MINI</a> / <a href="/profiles/25_MINI">25_MINI</a> / <a href="/profiles/25_MU300">25_MU300</a></li>
-            <li>apk: x86_64, aarch64_generic, aarch64_cortex-a53, mipsel_24kc, arm_cortex-a7_neon-vfpv4</li>
-            <li>ipk: x86_64, aarch64_generic, aarch64_cortex-a53, mipsel_24kc, arm_cortex-a7_neon-vfpv4</li>
+            <li>apk: x86_64, aarch64_generic, aarch64_cortex-a53, aarch64_cortex-a72, aarch64_cortex-a76, mipsel_24kc, arm_cortex-a7_neon-vfpv4, arm_cortex-a15_neon-vfpv4</li>
+            <li>ipk: x86_64, aarch64_generic, aarch64_cortex-a53, aarch64_cortex-a72, aarch64_cortex-a76, mipsel_24kc, arm_cortex-a7_neon-vfpv4, arm_cortex-a15_neon-vfpv4</li>
           </ul>
           <h2>Quick One-Liners (POSIX /bin/sh)</h2>
           <pre>
