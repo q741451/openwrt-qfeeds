@@ -73,7 +73,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install host prerequisites
         run: |
@@ -141,7 +141,7 @@ jobs:
           ls -lh "${{ github.workspace }}/out/${{ matrix.fmt }}/${{ matrix.arch }}"
 
       - name: Upload feed artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: feed-${{ matrix.fmt }}-${{ matrix.arch }}
           path: out/${{ matrix.fmt }}/${{ matrix.arch }}
@@ -155,10 +155,10 @@ jobs:
       HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all feed artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: feed-*
           path: artifacts
@@ -224,19 +224,10 @@ jobs:
           find dist -maxdepth 3 | sort
 
       - name: Upload combined dist artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: qfeeds-dist
           path: dist
-
-      - name: Ensure Cloudflare Pages project exists
-        if: ${{ env.HAS_CF_TOKEN == 'true' }}
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages project create openwrt-qfeeds --production-branch=main
-        continue-on-error: true
 
       - name: Publish to Cloudflare Pages
         if: ${{ env.HAS_CF_TOKEN == 'true' }}
