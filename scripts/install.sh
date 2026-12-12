@@ -31,8 +31,9 @@ is_installed() {
 	else opkg list-installed "$1" 2>/dev/null | grep -q "^${1} "; fi
 }
 
-# Build isolated opkg config pointing ONLY to qfeeds (avoids hanging on blocked official feeds)
+# Build isolated opkg config pointing ONLY to qfeeds (avoids scanning /etc/opkg/*.conf)
 make_opkg_qfeeds_conf() {
+	mkdir -p "$TMP_DIR/opkg.d"
 	qline="$(grep '^src/gz qfeeds ' /etc/opkg/customfeeds.conf 2>/dev/null | head -n 1 || true)"
 	[ -n "$qline" ] || qline="src/gz qfeeds ${BASE_URL}/ipk/${ARCH_OP}"
 	cat > "$TMP_DIR/opkg-qfeeds.conf" <<EOF
@@ -43,6 +44,8 @@ option overlay_root /overlay
 $qline
 EOF
 }
+
+opkg_qfeeds() { run env OPKG_CONF_DIR="$TMP_DIR/opkg.d" opkg -f "$TMP_DIR/opkg-qfeeds.conf" "$@"; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -70,7 +73,7 @@ if [ "$MODE" = "upgrade" ]; then
 		run apk --repositories-file /etc/apk/repositories.d/qfeeds.list update
 	else
 		ARCH_OP=""; make_opkg_qfeeds_conf
-		run opkg -f "$TMP_DIR/opkg-qfeeds.conf" update
+		opkg_qfeeds update
 	fi
 	fetch "${BASE_URL}/packages.txt" "$TMP_DIR/packages.txt"
 	TO_UPGRADE=""
@@ -81,7 +84,7 @@ if [ "$MODE" = "upgrade" ]; then
 	if [ -z "$TO_UPGRADE" ]; then echo "==> No qfeeds packages installed."; exit 0; fi
 	echo "==> Upgrading: $TO_UPGRADE"
 	if [ "$PM" = "apk" ]; then run apk --repositories-file /etc/apk/repositories.d/qfeeds.list add -u $TO_UPGRADE
-	else run opkg -f "$TMP_DIR/opkg-qfeeds.conf" upgrade $TO_UPGRADE; fi
+	else opkg_qfeeds upgrade $TO_UPGRADE; fi
 	exit 0
 fi
 
@@ -147,7 +150,7 @@ if [ "$OFFICIAL_FEED" -eq 0 ]; then
 		run apk --repositories-file /etc/apk/repositories.d/qfeeds.list update
 	else
 		make_opkg_qfeeds_conf
-		run opkg -f "$TMP_DIR/opkg-qfeeds.conf" update
+		opkg_qfeeds update
 	fi
 else
 	run "$PM" update || echo "WARN: $PM update had unreachable feeds; continuing..."
@@ -185,7 +188,7 @@ if [ -n "$ADDS" ]; then
 		fi
 	else
 		if [ "$OFFICIAL_FEED" -eq 0 ]; then
-			run opkg -f "$TMP_DIR/opkg-qfeeds.conf" install $ADDS
+			opkg_qfeeds install $ADDS
 		else
 			run opkg install $ADDS
 		fi
