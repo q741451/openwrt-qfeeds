@@ -187,9 +187,9 @@ if [ -n "$ADDS" ]; then
 	echo "==> Installing: $ADDS"
 	if [ "$PM" = "apk" ]; then
 		if [ "$OFFICIAL_FEED" -eq 0 ]; then
-			run apk --repositories-file /etc/apk/repositories.d/qfeeds.list add -u $ADDS
+			run apk --repositories-file /etc/apk/repositories.d/qfeeds.list add $ADDS
 		else
-			run apk add -u $ADDS
+			run apk add $ADDS
 		fi
 	else
 		if [ "$OFFICIAL_FEED" -eq 0 ]; then
