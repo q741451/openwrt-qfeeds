@@ -83,8 +83,13 @@ if [ "$MODE" = "upgrade" ]; then
 	done < "$TMP_DIR/packages.txt"
 	if [ -z "$TO_UPGRADE" ]; then echo "==> No qfeeds packages installed."; exit 0; fi
 	echo "==> Upgrading: $TO_UPGRADE"
-	if [ "$PM" = "apk" ]; then run apk --repositories-file /etc/apk/repositories.d/qfeeds.list add -u $TO_UPGRADE
-	else opkg_qfeeds upgrade $TO_UPGRADE; fi
+	if [ "$PM" = "apk" ]; then
+		run apk --repositories-file /etc/apk/repositories.d/qfeeds.list add -u $TO_UPGRADE
+	else
+		mkdir -p "$TMP_DIR/cache"
+		opkg_qfeeds --cache "$TMP_DIR/cache" --download-only upgrade $TO_UPGRADE
+		opkg_qfeeds --cache "$TMP_DIR/cache" upgrade $TO_UPGRADE
+	fi
 	exit 0
 fi
 
