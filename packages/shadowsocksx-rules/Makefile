@@ -33,7 +33,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=shadowsocksx-rules
 PKG_VERSION:=1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_LICENSE:=GPLv3
 
@@ -74,7 +74,7 @@ Package/shadowsocksx-rules-nftables/description = $(Package/shadowsocksx-rules/d
 define Build/Compile
 endef
 
-define Package/shadowsocksx-rules-iptables/postinst
+define Package/shadowsocksx-rules/postinst
 #!/bin/sh
 if [ -z "$${IPKG_INSTROOT}" ]; then
 	if [ -f /etc/uci-defaults/luci-shadowsocks-rules ]; then
@@ -86,15 +86,24 @@ fi
 exit 0
 endef
 
-define Package/shadowsocksx-rules-iptables/install
+Package/shadowsocksx-rules-iptables/postinst = $(Package/shadowsocksx-rules/postinst)
+Package/shadowsocksx-rules-nftables/postinst = $(Package/shadowsocksx-rules/postinst)
+
+define Package/shadowsocksx-rules/install-common
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
-	$(INSTALL_BIN) ./files/iptables/uci-defaults/luci-shadowsocks-rules $(1)/etc/uci-defaults/luci-shadowsocks-rules
+	$(INSTALL_BIN) ./files/uci-defaults/luci-shadowsocks-rules $(1)/etc/uci-defaults/luci-shadowsocks-rules
+	$(INSTALL_DIR) $(1)/usr/share/shadowsocks
+	$(INSTALL_BIN) ./files/firewall.include $(1)/usr/share/shadowsocks/firewall.include
 	$(INSTALL_DIR) $(1)/usr/bin
+endef
+
+define Package/shadowsocksx-rules-iptables/install
+	$(call Package/shadowsocksx-rules/install-common,$(1))
 	$(INSTALL_BIN) ./files/iptables/ss-rules $(1)/usr/bin/ss-rules
 endef
 
 define Package/shadowsocksx-rules-nftables/install
-	$(INSTALL_DIR) $(1)/usr/bin
+	$(call Package/shadowsocksx-rules/install-common,$(1))
 	$(INSTALL_BIN) ./files/nftables/ss-rules $(1)/usr/bin/ss-rules
 endef
 

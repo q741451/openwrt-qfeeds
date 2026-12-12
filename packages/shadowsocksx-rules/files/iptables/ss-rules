@@ -20,23 +20,24 @@
 #   A family not listed by `family` keeps the fronts and the DNS redirect.
 #   Without fib, the IPv6 "destination routed out a LAN interface" check
 #   is missing: traffic between LAN prefixes is classified like the rest.
-# - The firewall include loads again only if the firewall dropped our
-#   chains (fw3 restart or stop/start); fw4 leaves iptables alone.
+# - Repair mode (-r) checks the tables recorded by the last -c load and
+#   reloads only if any of our chains were dropped (e.g. fw3 restart,
+#   Merlin firewall-start, or custom iptables reload).
 
 MARK=0x1
 RT_TABLE=100
 CT_MASK=0xffff0000
 TEMP_TIMEOUT=86400
 MAXELEM=1048576
-GEN_FILE=/var/run/ss-rules.gen
-SET_FILE=/var/run/ss-rules.sets
-FWI=$(uci -q get firewall.shadowsocks.path)
+RUN_DIR=/var/run
 
 usage() {
 	cat <<-EOF
-		Usage: ss-rules -c <zone_file> [-n] | -f | -m <profile> <zone> <4|6|46>
+		Usage: ss-rules [-d <run_dir>] -c <zone_file> [-n] | -r | -f | -m <profile> <zone> <4|6|46>
 
 		    -c <zone_file>   build rules from zone file
+		    -r               repair: reload last zone file only if rules are missing
+		    -d <run_dir>     runtime state directory (default: /var/run)
 		    -n               dry run: print the sets and rules only
 		    -f               flush rules
 		    -m <profile> <zone> <fam>
@@ -63,11 +64,15 @@ usage() {
 }
 
 loger() {
-	logger -st "ss-rules[$$]" -p"$1" "$2"
+	if command -v logger >/dev/null 2>&1; then
+		logger -st "ss-rules[$$]" -p "$1" "$2"
+	else
+		echo "ss-rules[$$]: $2" >&2
+	fi
 }
 
 die() {
-	loger 3 "$1"
+	loger user.err "$1"
 	exit 1
 }
 
@@ -142,9 +147,8 @@ flush_rules() {
 		use_family 6
 		flush_family
 	fi
-	destroy_sets $(cat $SET_FILE 2>/dev/null)
-	rm -f $SET_FILE
-	[ -n "$FWI" ] && : > "$FWI"
+	destroy_sets $(cat "$SET_FILE" 2>/dev/null)
+	rm -f "$SET_FILE" "$STATE_FILE"
 	return 0
 }
 
@@ -660,9 +664,14 @@ scope_ifaces() {
 }
 
 # Chain $1 sends traffic from the LAN scope on to ss_<name> and takes $3
-# for the rest; nothing when the scope is all interfaces.
+# for the rest; nothing when IPv4 scope is all interfaces; bypass all
+# PREROUTING traffic when IPv6 has no LAN interfaces (host-only mode).
 gen_iface_scope() { # chain name miss_verdict
 	local i
+	if [ $FAM = 6 ] && [ -z "$IFACES6" ]; then
+		echo "-A $1 $3"
+		return 0
+	fi
 	[ -n "$(scope_ifaces)" ] || return 0
 	for i in $(scope_ifaces); do
 		echo "-A $1 -i $i -g ss_$2"
@@ -1071,19 +1080,17 @@ route_state() {
 
 # ---- main ------------------------------------------------------------------
 
-# The init script and the firewall include may load at the same time; a
-# load takes several steps, so run one at a time.
-exec 9>/var/lock/ss-rules.lock
-flock 9
-
 ZONE_FILE=
 DRY_RUN=
 MPROF=
-while getopts ":c:nfm:h" arg; do
+ACTION=
+while getopts ":c:d:rfm:nh" arg; do
 	case "$arg" in
-		c) ZONE_FILE=$OPTARG ;;
+		c) ZONE_FILE=$OPTARG; ACTION=load ;;
+		d) RUN_DIR=$OPTARG ;;
+		r) ACTION=repair ;;
+		f) ACTION=flush ;;
 		n) DRY_RUN=1 ;;
-		f) flush_rules; exit 0 ;;
 		m) MPROF=$OPTARG ;;
 		h) usage 0 ;;
 		*) usage 2 ;;
@@ -1100,27 +1107,63 @@ if [ -n "$MPROF" ]; then
 	exit 0
 fi
 
+RUN_DIR=${RUN_DIR%/}
+[ -n "$RUN_DIR" ] || RUN_DIR=/var/run
+GEN_FILE="$RUN_DIR/ss-rules.gen"
+SET_FILE="$RUN_DIR/ss-rules.sets"
+STATE_FILE="$RUN_DIR/ss-rules.state"
+LOCK_FILE="$RUN_DIR/ss-rules.lock"
+
+# A load/flush/repair takes several steps, so serialize concurrent runs.
+acquire_lock() {
+	mkdir -p "$RUN_DIR" || die "cannot create run dir: $RUN_DIR"
+	if command -v flock >/dev/null 2>&1; then
+		exec 9>"$LOCK_FILE"
+		flock 9
+	fi
+}
+
+if [ "$ACTION" = flush ]; then
+	acquire_lock
+	flush_rules
+	exit 0
+fi
+
+if [ "$ACTION" = repair ]; then
+	[ -f "$STATE_FILE" ] || exit 0
+	acquire_lock
+	[ -f "$STATE_FILE" ] || exit 0
+	{ read -r ZONE_FILE; read -r saved_tables; } < "$STATE_FILE"
+	[ -n "$ZONE_FILE" ] && [ -f "$ZONE_FILE" ] || exit 0
+	[ -n "$saved_tables" ] || exit 0
+	ok=1
+	for ft in $saved_tables; do
+		[ "${ft%%:*}" = 6 ] && ipt=ip6tables || ipt=iptables
+		$ipt-save -t "${ft#*:}" 2>/dev/null | grep -q '^:ss_' || { ok=0; break; }
+	done
+	[ "$ok" = 1 ] && exit 0
+fi
+
 [ -n "$ZONE_FILE" ] || usage 2
 [ -f "$ZONE_FILE" ] || die "zone file not found: $ZONE_FILE"
+case "$ZONE_FILE" in /*) ;; *) ZONE_FILE="$(cd "$(dirname "$ZONE_FILE")" && pwd)/$(basename "$ZONE_FILE")" ;; esac
 command -v iptables-restore >/dev/null 2>&1 || die "iptables-restore not found"
 command -v ipset >/dev/null 2>&1 || die "ipset not found"
+[ -z "$DRY_RUN" ] && [ "$ACTION" != repair ] && acquire_lock
 
 parse_zone_file "$ZONE_FILE"
 V6=
 has_ip6tables && V6=1
 case "$FAMS" in *6*)
 	[ -n "$V6" ] || die "family 6 needs kernel IPv6 and ip6tables"
-	[ -n "$IFACES6" ] || die "no iface6: IPv6 needs the LAN interfaces"
 esac
 [ -n "$HAS_VIA6" ] && [ -z "$V6" ] && die "IPv6 front needs kernel IPv6 and ip6tables"
 [ -n "$HAS_MARK6" ] && [ -z "$V6" ] && die "IPv6 mark needs kernel IPv6 and ip6tables"
-[ -n "$V6" ] && [ -n "$HAS_DNS$HAS_DNS_BLK" ] && [ -z "$IFACES6" ] && \
-	die "no iface6: the IPv6 DNS redirect/block needs the LAN interfaces"
 if [ "${FAMS#*6}" != "$FAMS" ] || [ -n "$HAS_VIA6$HAS_MARK6" ] || { [ -n "$V6" ] && [ -n "$HAS_DNS$HAS_DNS_OUT" ]; }; then
 	ip6tables -w -t nat -S >/dev/null 2>&1 || die "IPv6 needs ip6tables nat (kmod-ipt-nat6)"
 fi
 # new generation per load: invalidates UDP decisions cached by older rules
-GEN=$(( ($(cat $GEN_FILE 2>/dev/null || echo 0) % 255) + 1 ))
+GEN=$(( ($(cat "$GEN_FILE" 2>/dev/null || echo 0) % 255) + 1 ))
 use_family 4
 SETS=$(gen_sets)
 NAT=$(gen_nat)
@@ -1153,10 +1196,10 @@ if [ -n "$DRY_RUN" ]; then
 	exit 0
 fi
 
-OLD_SETS=$(cat $SET_FILE 2>/dev/null)
+OLD_SETS=$(cat "$SET_FILE" 2>/dev/null)
 # track every set this load may create, so a flush after a failure finds them
 echo "$OLD_SETS
-$NEW_SETS" | grep . | sort -u > $SET_FILE
+$NEW_SETS" | grep . | sort -u > "$SET_FILE"
 
 if ! err=$(echo "$SETS" | ipset -exist restore 2>&1); then
 	# ipset names the line of its input; show that line too
@@ -1179,24 +1222,16 @@ if [ -n "$V6" ]; then
 	set_route 6 $(route_state)
 fi
 destroy_sets $(for s in $OLD_SETS; do echo "$NEW_SETS" | grep -qx "$s" || echo $s; done)
-echo "$NEW_SETS" > $SET_FILE
-echo $GEN > $GEN_FILE
-# a new file: the include may be running this very load
-check=
+echo "$NEW_SETS" > "$SET_FILE"
+echo $GEN > "$GEN_FILE"
+tables=
 for f in 4 6; do
 	[ $f = 6 ] && [ -z "$V6" ] && continue
-	use_family $f
 	[ $f = 4 ] && { nt=$NAT; mt=$MANGLE; ft=$FILTER; } || { nt=$NAT6; mt=$MANGLE6; ft=$FILTER6; }
-	[ -n "$nt" ] && check="${check:+$check && }$IPT-save -t nat | grep -q '^:ss_'"
-	[ -n "$mt" ] && check="${check:+$check && }$IPT-save -t mangle | grep -q '^:ss_'"
-	[ -n "$ft" ] && check="${check:+$check && }$IPT-save -t filter | grep -q '^:ss_'"
+	[ -n "$nt" ] && tables="${tables:+$tables }$f:nat"
+	[ -n "$mt" ] && tables="${tables:+$tables }$f:mangle"
+	[ -n "$ft" ] && tables="${tables:+$tables }$f:filter"
 done
-if [ -n "$FWI" ]; then
-	if [ -n "$check" ]; then
-		echo "{ $check; } || /usr/bin/ss-rules -c $ZONE_FILE" > "$FWI.new" && mv "$FWI.new" "$FWI"
-	else
-		: > "$FWI"
-	fi
-fi
+printf '%s\n%s\n' "$ZONE_FILE" "$tables" > "$STATE_FILE.new" && mv "$STATE_FILE.new" "$STATE_FILE"
 
 exit 0

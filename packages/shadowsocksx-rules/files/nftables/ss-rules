@@ -66,13 +66,15 @@ MARK=0x1
 RT_TABLE=100
 CT_MASK=0xffff0000
 CT_KEEP=0x0000ffff
-GEN_FILE=/var/run/ss-rules.gen
+RUN_DIR=/var/run
 
 usage() {
 	cat <<-EOF
-		Usage: ss-rules -c <zone_file> [-n] | -f | -m <profile> <zone> <4|6|46>
+		Usage: ss-rules [-d <run_dir>] -c <zone_file> [-n] | -r | -f | -m <profile> <zone> <4|6|46>
 
 		    -c <zone_file>   build rules from zone file
+		    -r               repair: reload last zone file only if tables are missing
+		    -d <run_dir>     runtime state directory (default: /var/run)
 		    -n               dry run: print and check the ruleset only
 		    -f               flush rules
 		    -m <profile> <zone> <fam>
@@ -99,11 +101,15 @@ usage() {
 }
 
 loger() {
-	logger -st "ss-rules[$$]" -p"$1" "$2"
+	if command -v logger >/dev/null 2>&1; then
+		logger -st "ss-rules[$$]" -p "$1" "$2"
+	else
+		echo "ss-rules[$$]: $2" >&2
+	fi
 }
 
 die() {
-	loger 3 "$1"
+	loger user.err "$1"
 	exit 1
 }
 
@@ -130,6 +136,7 @@ flush_rules() {
 		nft delete table ip6 $TABLE 2>/dev/null
 		set_route 6 off
 	fi
+	rm -f "$STATE_FILE"
 	return 0
 }
 
@@ -550,15 +557,17 @@ if_set() { # ifname ...
 
 # Router traffic to the LAN (IPv6: LAN addresses are not in ss_sp).
 gen_self_lan() { # miss_verdict
-	[ $FAM = 6 ] && echo "		oifname $(if_set $IFACES6) $1"
+	[ $FAM = 6 ] && [ -n "$IFACES6" ] && echo "		oifname $(if_set $IFACES6) $1"
 }
 
 # Input interfaces outside the LAN scope of step 2.
 gen_iface_scope() { # miss_verdict
 	if [ $FAM = 4 ]; then
 		[ -n "$IFACES" ] && echo "		iifname != $(if_set $IFACES) $1"
-	else
+	elif [ -n "$IFACES6" ]; then
 		echo "		iifname != $(if_set $IFACES6) $1"
+	else
+		echo "		$1"
 	fi
 }
 
@@ -576,7 +585,7 @@ gen_pre_entry() { # prefix miss_verdict
 	echo "		$F daddr @ss_sp $miss"
 	echo "		fib daddr type local $miss"
 	gen_iface_scope "$miss"
-	[ $FAM = 6 ] && echo "		fib daddr oifname $(if_set $IFACES6) $miss"
+	[ $FAM = 6 ] && [ -n "$IFACES6" ] && echo "		fib daddr oifname $(if_set $IFACES6) $miss"
 	for p in $PROFILES; do
 		gen_host_match $p | while read -r m; do
 			echo "		$m goto ${x}_pf_$p"
@@ -1013,11 +1022,14 @@ gen_ruleset() {
 ZONE_FILE=
 DRY_RUN=
 MPROF=
-while getopts ":c:nfm:h" arg; do
+ACTION=
+while getopts ":c:d:rfm:nh" arg; do
 	case "$arg" in
-		c) ZONE_FILE=$OPTARG ;;
+		c) ZONE_FILE=$OPTARG; ACTION=load ;;
+		d) RUN_DIR=$OPTARG ;;
+		r) ACTION=repair ;;
+		f) ACTION=flush ;;
 		n) DRY_RUN=1 ;;
-		f) flush_rules; exit 0 ;;
 		m) MPROF=$OPTARG ;;
 		h) usage 0 ;;
 		*) usage 2 ;;
@@ -1034,20 +1046,39 @@ if [ -n "$MPROF" ]; then
 	exit 0
 fi
 
+RUN_DIR=${RUN_DIR%/}
+[ -n "$RUN_DIR" ] || RUN_DIR=/var/run
+GEN_FILE="$RUN_DIR/ss-rules.gen"
+STATE_FILE="$RUN_DIR/ss-rules.state"
+
+if [ "$ACTION" = flush ]; then
+	flush_rules
+	exit 0
+fi
+
+if [ "$ACTION" = repair ]; then
+	[ -f "$STATE_FILE" ] || exit 0
+	{ read -r ZONE_FILE; read -r saved_fams; } < "$STATE_FILE"
+	[ -n "$ZONE_FILE" ] && [ -f "$ZONE_FILE" ] || exit 0
+	[ -n "$saved_fams" ] || exit 0
+	ok=1
+	for f in $saved_fams; do
+		nft list table "$f" "$TABLE" >/dev/null 2>&1 || { ok=0; break; }
+	done
+	[ "$ok" = 1 ] && exit 0
+fi
+
 [ -n "$ZONE_FILE" ] || usage 2
 [ -f "$ZONE_FILE" ] || die "zone file not found: $ZONE_FILE"
+case "$ZONE_FILE" in /*) ;; *) ZONE_FILE="$(cd "$(dirname "$ZONE_FILE")" && pwd)/$(basename "$ZONE_FILE")" ;; esac
 command -v nft >/dev/null 2>&1 || die "nft not found"
 
 parse_zone_file "$ZONE_FILE"
 case "$FAMS" in *6*) has_ipv6 || die "family 6 needs kernel IPv6 support" ;; esac
-if has_ipv6 && [ -z "$IFACES6" ]; then
-	case "$FAMS" in *6*) die "no iface6: IPv6 needs the LAN interfaces" ;; esac
-	[ -n "$HAS_DNS$HAS_DNS_BLK" ] && die "no iface6: the IPv6 DNS redirect/block needs the LAN interfaces"
-fi
 [ -n "$HAS_VIA6" ] && ! has_ipv6 && die "IPv6 front needs kernel IPv6 support"
 [ -n "$HAS_MARK6" ] && ! has_ipv6 && die "IPv6 mark needs kernel IPv6 support"
 # new generation per load: invalidates UDP decisions cached by older rules
-GEN=$(( ($(cat $GEN_FILE 2>/dev/null || echo 0) % 255) + 1 ))
+GEN=$(( ($(cat "$GEN_FILE" 2>/dev/null || echo 0) % 255) + 1 ))
 RULESET=$(gen_ruleset)
 
 if [ -n "$DRY_RUN" ]; then
@@ -1056,18 +1087,22 @@ if [ -n "$DRY_RUN" ]; then
 	exit $?
 fi
 
+mkdir -p "$RUN_DIR" || die "cannot create run dir: $RUN_DIR"
 if ! err=$(echo "$RULESET" | nft -f - 2>&1); then
 	flush_rules
-	die "failed to load ruleset: $(echo "$err" | head -1)"
+	die "failed to load ruleset: $(echo "$err" | head -n 1)"
 fi
-echo $GEN > $GEN_FILE
+echo $GEN > "$GEN_FILE"
 
+fams=
 for f in 4 6; do
 	[ $f = 6 ] && ! has_ipv6 && continue
 	use_family $f
+	need_table && fams="${fams:+$fams }$F"
 	route=off
 	{ [ -n "$FULL" ] || has_via || has_mark; } && has_tproxy && route=on
 	set_route $f $route
 done
+printf '%s\n%s\n' "$ZONE_FILE" "$fams" > "$STATE_FILE.new" && mv "$STATE_FILE.new" "$STATE_FILE"
 
 exit 0
