@@ -51,6 +51,9 @@ add()  { [ "$OFFICIAL_FEED" -eq 0 ] && return 0; for p in "$@"; do PKGS="$PKGS $
 # addq: qfeeds DIY packages (always available even when OFFICIAL_FEED=0)
 addq() { for p in "$@"; do PKGS="$PKGS $p"; done; }
 
+# 0. OpenWrt < 21 does not ship SSL by default; needed for HTTPS feeds
+[ "$PACKAGE_VERSION" -lt 21 ] && add libustream-mbedtls ca-bundle
+
 # 1. LuCI + Chinese (allowed under OFFICIAL_FEED>=1 since OpenWrt images ship with firewall)
 if [ "${CPKG_LUCI:-0}" -ne 0 ]; then
 	add luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn

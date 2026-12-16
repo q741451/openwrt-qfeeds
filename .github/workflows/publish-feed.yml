@@ -219,6 +219,9 @@ jobs:
 
           # Upgrade ONLY already-installed qfeeds packages
           wget -qO- ${FEED_URL}/install.sh | sh -s -- --upgrade
+
+          # OpenWrt 19.07 and older (official images lack HTTPS support): install SSL first
+          opkg update &amp;&amp; opkg install libustream-mbedtls ca-bundle
           </pre>
           HTML
           find dist -maxdepth 3 | sort
