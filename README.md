@@ -34,7 +34,7 @@ Set the GitHub Actions repository variable `FEED_BASE_URL` (e.g. `https://op.exa
   echo "https://<your-feed-url>/apk/${DISTRIB_ARCH}/packages.adb" > /etc/apk/repositories.d/qfeeds.list
   apk update
   ```
-- **Manual OpenWrt 18.06 ~ 24.10 (`opkg`)**:
+- **Manual OpenWrt 19.07 ~ 24.10 (`opkg`)**:
   ```sh
   wget -O /etc/opkg/keys/<usign-key-id> https://<your-feed-url>/keys/<usign-key-id>
   echo "src/gz qfeeds https://<your-feed-url>/ipk/<arch>" >> /etc/opkg/customfeeds.conf

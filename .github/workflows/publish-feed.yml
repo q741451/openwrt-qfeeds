@@ -45,7 +45,7 @@ jobs:
             arch: arm_cortex-a15_neon-vfpv4
             sdk: https://downloads.openwrt.org/releases/25.12.6/targets/ipq806x/generic/openwrt-sdk-25.12.6-ipq806x-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst
 
-          # OpenWrt 24.10.8 -> ipk format (compatible with 18.06 ~ 24.10 & IMM 24.x)
+          # OpenWrt 24.10.8 -> ipk format (compatible with 19.07 ~ 24.10 & IMM 24.x)
           - fmt: ipk
             arch: x86_64
             sdk: https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/openwrt-sdk-24.10.8-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst
@@ -195,7 +195,7 @@ jobs:
           <meta charset="utf-8">
           <title>openwrt-qfeeds</title>
           <h1>openwrt-qfeeds</h1>
-          <p>Static OpenWrt packages (apk for 25.x+, ipk for 18.06~24.10).</p>
+          <p>Static OpenWrt packages (apk for 25.x+, ipk for 19.07~24.10).</p>
           <ul>
             <li>Keys: <a href="/keys/qfeeds.pem">qfeeds.pem (apk)</a> / <a href="/keys/qfeeds.pub">qfeeds.pub (usign)</a></li>
             <li>Scripts: <a href="/install.sh">install.sh</a> / <a href="/resolve.sh">resolve.sh</a></li>
@@ -220,7 +220,7 @@ jobs:
           # Upgrade ONLY already-installed qfeeds packages
           wget -qO- ${FEED_URL}/install.sh | sh -s -- --upgrade
 
-          # OpenWrt 19.07 and older (official images lack HTTPS support): install SSL first
+          # OpenWrt 19.07 (official images lack HTTPS support): install SSL first
           opkg update &amp;&amp; opkg install libustream-mbedtls ca-bundle
           </pre>
           HTML
