@@ -3,6 +3,7 @@
 'require form';
 'require uci';
 'require rpc';
+'require ui';
 'require shadowsocks.refs as refs';
 
 var callEnvironment = rpc.declare({
@@ -50,6 +51,131 @@ return view.extend({
 		s.sortable = true;
 		s.handleSort = function() {};
 		s.nodescriptions = true;
+
+		function nameInUse(name) {
+			if (uci.get('shadowsocks', name))
+				return true;
+			var st = uci.state;
+			return !!(st && (
+				(st.values && st.values.shadowsocks && st.values.shadowsocks[name]) ||
+				(st.creates && st.creates.shadowsocks && st.creates.shadowsocks[name]) ||
+				(st.deletes && st.deletes.shadowsocks && st.deletes.shadowsocks[name] === true)
+			));
+		}
+
+		function nextCopyName(sid) {
+			var base = sid.replace(/_[0-9]+$/, '');
+			for (var i = 2; ; i++) {
+				var cand = base + '_' + i;
+				if (!nameInUse(cand))
+					return cand;
+			}
+		}
+
+		function validateCopyName(val) {
+			if (!val)
+				return _('Expecting: %s', 'shadowsocks validation').format(_('non-empty value', 'shadowsocks validation'));
+			if (!/^[a-zA-Z0-9_]+$/.test(val))
+				return _('Only letters, digits and underscores are allowed');
+			if (/^(general|nil|reject|drop|direct|via_udp|via_tcp)$/.test(val))
+				return _('Reserved name');
+			if (nameInUse(val))
+				return _('Already used');
+			return true;
+		}
+
+		function handleDuplicate(sid) {
+			var self = this;
+			var input = E('input', {
+				'type': 'text',
+				'class': 'cbi-input-text',
+				'value': nextCopyName(sid)
+			});
+			var errEl = E('div', { 'class': 'cbi-value-error', 'style': 'display:none' });
+			var okBtn = E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-positive important',
+				'click': ui.createHandlerFn(this, function() {
+					var newName = (input.value || '').trim();
+					var res = validateCopyName(newName);
+					if (res !== true) {
+						errEl.textContent = res;
+						errEl.style.display = '';
+						input.focus();
+						return;
+					}
+					var orig = uci.get('shadowsocks', sid) || {};
+					var copy = {};
+					Object.keys(orig).forEach(function(k) {
+						if (k.charAt(0) === '.')
+							return;
+						var v = orig[k];
+						copy[k] = Array.isArray(v) ? v.slice() : v;
+					});
+					uci.add('shadowsocks', 'servers', newName);
+					Object.keys(copy).forEach(function(k) {
+						uci.set('shadowsocks', newName, k, k === 'alias' ? newName : copy[k]);
+					});
+					if (typeof uci.move === 'function')
+						uci.move('shadowsocks', newName, sid, true);
+					ui.hideModal();
+					// LuCI 19.07/22.03 tracks addedSection on the section; 24.10/25.12 on the map.
+					self.addedSection = newName;
+					self.map.addedSection = newName;
+					return self.renderMoreOptionsModal(newName);
+				})
+			}, [ _('Duplicate') ]);
+
+			input.addEventListener('input', function() {
+				var res = validateCopyName((input.value || '').trim());
+				errEl.textContent = res === true ? '' : res;
+				errEl.style.display = res === true ? 'none' : '';
+				okBtn.disabled = res !== true;
+			});
+			input.addEventListener('keydown', function(ev) {
+				if (ev.key === 'Enter' && !okBtn.disabled) {
+					ev.preventDefault();
+					okBtn.click();
+				}
+			});
+
+			ui.showModal(_('Duplicate Server') + ' - ' + sid, [
+				E('p', {}, _('Enter a new name for the duplicated server')),
+				E('div', { 'class': 'cbi-value' }, [
+					E('div', { 'class': 'cbi-value-field' }, [ input, errEl ])
+				]),
+				E('div', { 'class': 'right' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button',
+						'click': ui.hideModal
+					}, [ _('Cancel') ]),
+					' ',
+					okBtn
+				])
+			]);
+			input.focus();
+			input.select();
+		}
+
+		var baseRenderRowActions = s.renderRowActions;
+		s.renderRowActions = function(section_id) {
+			var tdEl = baseRenderRowActions.apply(this, arguments);
+			var box = tdEl.lastElementChild || tdEl;
+			var btn = E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-neutral',
+				'title': _('Duplicate'),
+				'click': ui.createHandlerFn(this, handleDuplicate, section_id),
+				'disabled': this.map.readonly || null
+			}, [ _('Duplicate') ]);
+			var edit = box.querySelector('.cbi-button-edit');
+			if (edit)
+				box.insertBefore(btn, edit);
+			else
+				box.appendChild(btn);
+			return tdEl;
+		};
 
 		s.tab('general', _('General'));
 		s.tab('advanced', _('Advanced'));

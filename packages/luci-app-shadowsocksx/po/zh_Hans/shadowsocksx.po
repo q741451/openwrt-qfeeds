@@ -119,6 +119,12 @@ msgstr "丢弃"
 msgid "Drop the answers of this family"
 msgstr "丢弃这一族的应答"
 
+msgid "Duplicate"
+msgstr "复制"
+
+msgid "Duplicate Server"
+msgstr "复制服务器"
+
 msgid "Edit Profile"
 msgstr "编辑策略"
 
@@ -127,6 +133,9 @@ msgstr "启用"
 
 msgid "Encrypt Method"
 msgstr "加密方式"
+
+msgid "Enter a new name for the duplicated server"
+msgstr "输入新服务器名称"
 
 msgid "Exclude"
 msgstr "排除"
@@ -238,6 +247,9 @@ msgstr "未启用"
 msgid "One domain per line"
 msgstr "每行一个域名"
 
+msgid "Only letters, digits and underscores are allowed"
+msgstr "只能包含字母、数字和下划线"
+
 msgid "Other"
 msgstr "其他"
 
@@ -275,6 +287,9 @@ msgstr "经该区域的出口连接此服务器"
 msgctxt "zone exit"
 msgid "Reject"
 msgstr "拒绝"
+
+msgid "Reserved name"
+msgstr "保留名称"
 
 msgid "Resolv file"
 msgstr "解析文件"
