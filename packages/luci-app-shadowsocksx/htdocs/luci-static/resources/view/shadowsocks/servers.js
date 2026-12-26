@@ -297,7 +297,6 @@ return view.extend({
 			udpGso.tab = 'advanced';
 			udpGso.modalonly = true;
 			udpGso.depends('type', 'ss');
-			udpGso.description = _('Batch UDP I/O via GSO/GRO (requires NIC checksum offload)');
 		}
 
 		return m.render();
