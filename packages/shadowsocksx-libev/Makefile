@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=shadowsocksx-libev
 PKG_VERSION:=3.3.5
 # Also selects the upstream tag: v$(PKG_VERSION)-static.$(PKG_RELEASE)
-PKG_RELEASE:=10
+PKG_RELEASE:=11
 
 PKG_LICENSE:=GPL-3.0-only
 PKG_MAINTAINER:=
