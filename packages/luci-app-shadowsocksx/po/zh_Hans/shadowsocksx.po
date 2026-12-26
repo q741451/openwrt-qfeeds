@@ -40,6 +40,9 @@ msgstr "高级"
 msgid "All"
 msgstr "全部"
 
+msgid "Batch UDP I/O via GSO/GRO (requires NIC checksum offload)"
+msgstr "通过 GSO/GRO 批量收发 UDP（需网卡支持校验和卸载）"
+
 msgid "Already used"
 msgstr "已被使用"
 
@@ -371,6 +374,9 @@ msgstr "透明代理端口，TCP 与 UDP 共用"
 
 msgid "Type"
 msgstr "类型"
+
+msgid "UDP GSO"
+msgstr "UDP GSO"
 
 msgid "UDP Processes"
 msgstr "UDP 进程数"

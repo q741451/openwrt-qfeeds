@@ -37,6 +37,7 @@ return view.extend({
 		var env = data[0] || {};
 		var hasSSBins = !!env.has_ss_redir;
 		var hasFastOpen = !!env.support_fast_open;
+		var hasUdpGso = !!env.support_udp_gso;
 		var zones = uci.sections('shadowsocks', 'zone').map(function(sec) {
 			return sec.name;
 		}).filter(function(z) { return z; });
@@ -290,6 +291,14 @@ return view.extend({
 		noDelay.tab = 'advanced';
 		noDelay.depends('type', 'ss');
 		noDelay.modalonly = true;
+
+		if (hasUdpGso) {
+			var udpGso = s.option(form.Flag, 'udp_gso', _('UDP GSO'));
+			udpGso.tab = 'advanced';
+			udpGso.modalonly = true;
+			udpGso.depends('type', 'ss');
+			udpGso.description = _('Batch UDP I/O via GSO/GRO (requires NIC checksum offload)');
+		}
 
 		return m.render();
 	}

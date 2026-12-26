@@ -39,9 +39,21 @@ case "$1" in
 					fast_open=1
 				fi
 
+				udp_gso=0
+				read -r kver < /proc/sys/kernel/osrelease 2>/dev/null || kver=""
+				kmajor=${kver%%.*}
+				case "$kmajor" in
+					''|*[!0-9]*) kmajor=0 ;;
+				esac
+				if [ "$kmajor" -ge 5 ] && [ "$has_ss_redir" -eq 1 ] && \
+				   ss-redir -h 2>&1 | grep -q -- --udp-gso; then
+					udp_gso=1
+				fi
+
 				json_init
 				json_add_boolean has_ss_redir $has_ss_redir
 				json_add_boolean support_fast_open $fast_open
+				json_add_boolean support_udp_gso $udp_gso
 				json_dump
 				;;
 			status)

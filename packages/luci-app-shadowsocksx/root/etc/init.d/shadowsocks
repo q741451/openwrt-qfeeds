@@ -188,7 +188,10 @@ start_role() { # zone role server port count [dns_host dns_host_port]
 				[ "$(srv_get $srv fast_open 0)" = 1 ] && set -- "$@" --fast-open
 				[ "$(srv_get $srv no_delay 0)" = 1 ] && set -- "$@" --no-delay
 				;;
-			udp) set -- ss-redir -c $RUN_DIR/$NAME.$srv.json -U -l $port --mtu $MTU $BIND ;;
+			udp)
+				set -- ss-redir -c $RUN_DIR/$NAME.$srv.json -U -l $port --mtu $MTU $BIND
+				[ "$(srv_get $srv udp_gso 0)" = 1 ] && set -- "$@" -G
+				;;
 			dns)
 				case "$dns_host" in
 					*:*) up="[$dns_host]:$dns_host_port" ;;
