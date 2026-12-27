@@ -33,6 +33,9 @@ case "$1" in
 				has_ss_redir=0
 				has_bin ss-redir && has_ss_redir=1
 
+				has_socks5=0
+				{ [ -x /usr/sbin/hev-socks5-tproxy ] || has_bin hev-socks5-tproxy; } && has_socks5=1
+
 				fast_open=0
 				fo_bit=$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null)
 				if [ -n "$fo_bit" ] && [ $(( fo_bit & 1 )) -eq 1 ]; then
@@ -52,6 +55,7 @@ case "$1" in
 
 				json_init
 				json_add_boolean has_ss_redir $has_ss_redir
+				json_add_boolean has_socks5 $has_socks5
 				json_add_boolean support_fast_open $fast_open
 				json_add_boolean support_udp_gso $udp_gso
 				json_dump

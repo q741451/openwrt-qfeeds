@@ -49,11 +49,21 @@ return baseclass.extend({
 				return;
 
 			roles++;
-			var total = (srv === 'direct' || srv === 'via_udp' || srv === 'via_tcp') ? 1 : +(uci.get('shadowsocks', sid, r.role + '_processes') || 1);
+			var hostRole = r.role;
+			var total = 1;
+			if (srv !== 'direct' && srv !== 'via_udp' && srv !== 'via_tcp') {
+				var proc = uci.get('shadowsocks', sid, r.role + '_processes') || '1';
+				if (proc.indexOf('share_') === 0) {
+					hostRole = proc.slice(6);
+					total = +(uci.get('shadowsocks', sid, hostRole + '_processes') || 1);
+				} else {
+					total = +proc || 1;
+				}
+			}
 			var port = +uci.get('shadowsocks', sid, r.port);
 			var running = 0;
 			for (var i = 1; i <= total; i++) {
-				var inst = st.instances[name + '-' + r.role + '-' + i];
+				var inst = st.instances[name + '-' + hostRole + '-' + i];
 				if (inst && inst.running)
 					running++;
 			}

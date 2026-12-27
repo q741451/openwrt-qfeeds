@@ -81,7 +81,7 @@ return view.extend({
 			return opt;
 		}
 
-		function serverOption(name, title, none, extras) {
+		function serverOption(name, title, none, extras, filter) {
 			var o = s.taboption('general', form.ListValue, name, title);
 			var extraKeys = [];
 			o.value('nil', none);
@@ -89,7 +89,10 @@ return view.extend({
 				o.value(e[0], e[1]);
 				extraKeys.push(e[0]);
 			});
-			servers.forEach(function(v) { o.value(v); });
+			servers.forEach(function(v) {
+				if (!filter || filter(v))
+					o.value(v);
+			});
 			o.default = 'nil';
 			o.rmempty = false;
 			o.textvalue = listText;
@@ -103,12 +106,84 @@ return view.extend({
 			});
 		}
 
-		function processesOption(tab, name, title) {
+		var ROLES = [
+			{ role: 'tcp', server: 'tcp_server', proc: 'tcp_processes', shareLabel: _('Share TCP process') },
+			{ role: 'udp', server: 'udp_server', proc: 'udp_processes', shareLabel: _('Share UDP process') },
+			{ role: 'dns', server: 'dns_server', proc: 'dns_processes', shareLabel: _('Share DNS process') }
+		];
+
+		function canShare(srv, r1, r2) {
+			if (!srv || r1 === r2 || servers.indexOf(srv) < 0)
+				return false;
+			var stype = uci.get('shadowsocks', srv, 'type') || 'ss';
+			if (stype === 'ss' || stype === 'socks5')
+				return r1 !== 'dns' && r2 !== 'dns';
+			return stype === 'other';
+		}
+
+		function processesOption(tab, role, name, title) {
 			var o = s.taboption(tab, form.ListValue, name, title);
 			for (var i = 1; i <= 8; i++)
 				o.value(String(i));
+			ROLES.forEach(function(r) {
+				if (r.role !== role)
+					o.value('share_' + r.role, r.shareLabel);
+			});
 			o.default = '1';
 			o.modalonly = true;
+			o.validate = function(sid, value) {
+				if (!value || value.indexOf('share_') !== 0)
+					return true;
+				var target = value.slice(6);
+				var mySrv = formValue(this, sid, role + '_server');
+				var tSrv = formValue(this, sid, target + '_server');
+				var tProc = formValue(this, sid, target + '_processes') || '1';
+				if (!mySrv || mySrv !== tSrv || !canShare(mySrv, role, target) || tProc.indexOf('share_') === 0)
+					return _('Cannot share process with this role');
+				return true;
+			};
+			var baseRender = o.renderWidget;
+			o.renderWidget = function(sid, option_index, cfgvalue) {
+				var node = baseRender.call(this, sid, option_index, cfgvalue);
+				var sync = function() {
+					var sel = node.querySelector('select');
+					if (!sel)
+						return;
+					var getVal = function(field, def) {
+						var el = document.querySelector('select[id$=".' + sid + '.' + field + '"]');
+						return el ? el.value : (uci.get('shadowsocks', sid, field) || def);
+					};
+					var mySrv = getVal(role + '_server', 'nil');
+					ROLES.forEach(function(r) {
+						if (r.role === role)
+							return;
+						var key = 'share_' + r.role;
+						var opt = sel.querySelector('option[value="' + key + '"]');
+						var tSrv = getVal(r.server, 'nil');
+						var tProc = getVal(r.proc, '1');
+						var ok = mySrv === tSrv && canShare(mySrv, role, r.role) && tProc.indexOf('share_') !== 0;
+						if (opt) {
+							opt.hidden = !ok;
+							opt.disabled = !ok;
+						}
+						if (!ok && sel.value === key) {
+							sel.value = '1';
+							sel.dispatchEvent(new Event('change', { bubbles: true }));
+						}
+					});
+				};
+				window.setTimeout(function() {
+					sync();
+					[ 'tcp_server', 'udp_server', 'dns_server', 'tcp_processes', 'udp_processes', 'dns_processes' ].forEach(function(f) {
+						if (f === name)
+							return;
+						var el = document.querySelector('select[id$=".' + sid + '.' + f + '"]');
+						if (el)
+							el.addEventListener('change', sync);
+					});
+				}, 0);
+				return node;
+			};
 			return o;
 		}
 
@@ -160,8 +235,8 @@ return view.extend({
 			return isProxyServer(sid, 'tcp_server') || isProxyServer(sid, 'udp_server') ? this.cfgvalue(sid) : null;
 		};
 
-		whenProxyServer(processesOption('proxy', 'tcp_processes', _('TCP Processes')), 'tcp_server');
-		whenProxyServer(processesOption('proxy', 'udp_processes', _('UDP Processes')), 'udp_server');
+		whenProxyServer(processesOption('proxy', 'tcp', 'tcp_processes', _('TCP Processes')), 'tcp_server');
+		whenProxyServer(processesOption('proxy', 'udp', 'udp_processes', _('UDP Processes')), 'udp_server');
 
 		// direct: a dnsmultizone forwarding to the WAN DNS
 		// via_udp / via_tcp: a dnsmultizone with SO_MARK steered through this zone's exit
@@ -169,13 +244,17 @@ return view.extend({
 			[ 'direct', _('Direct') ],
 			[ 'via_udp', _('Via UDP') ],
 			[ 'via_tcp', _('Via TCP') ]
-		]);
+		], function(v) {
+			return uci.get('shadowsocks', v, 'type') !== 'socks5';
+		});
 		var baseDnsValidate = dnsOpt.validate;
 		dnsOpt.validate = function(sid, value) {
 			if (value === 'via_udp' && servers.indexOf(formValue(this, sid, 'udp_server')) < 0)
 				return _('Requires a UDP exit server');
 			if (value === 'via_tcp' && servers.indexOf(formValue(this, sid, 'tcp_server')) < 0)
 				return _('Requires a TCP exit server');
+			if (servers.indexOf(value) >= 0 && uci.get('shadowsocks', value, 'type') === 'socks5')
+				return _('SOCKS5 does not support DNS; use Via TCP or Via UDP');
 			return baseDnsValidate.call(this, sid, value);
 		};
 		var baseDnsRender = dnsOpt.renderWidget;
@@ -251,7 +330,7 @@ return view.extend({
 			return isSet(sid, 'dns_server') ? this.cfgvalue(sid) : null;
 		};
 
-		o = processesOption('dns', 'dns_processes', _('DNS Processes'));
+		o = processesOption('dns', 'dns', 'dns_processes', _('DNS Processes'));
 		servers.forEach(function(v) { o.depends('dns_server', v); });
 
 		o = s.taboption('dns', form.Flag, 'deny_nxdomain', _('NXDOMAIN falls through'));

@@ -36,6 +36,7 @@ return view.extend({
 	render: function(data) {
 		var env = data[0] || {};
 		var hasSSBins = !!env.has_ss_redir;
+		var hasSocks5 = !!env.has_socks5;
 		var hasFastOpen = !!env.support_fast_open;
 		var hasUdpGso = !!env.support_udp_gso;
 		var zones = uci.sections('shadowsocks', 'zone').map(function(sec) {
@@ -185,11 +186,13 @@ return view.extend({
 		type.tab = 'general';
 		if (hasSSBins)
 			type.value('ss', 'Shadowsocks');
+		if (hasSocks5)
+			type.value('socks5', 'SOCKS5');
 		// "Other" needs no probed binary -- it's a raw command line the
 		// operator supplies themselves (see Command below), so it's
 		// always offered regardless of what env.has_* reports.
 		type.value('other', _('Other'));
-		type.default = 'ss';
+		type.default = hasSSBins ? 'ss' : (hasSocks5 ? 'socks5' : 'other');
 		type.rmempty = false;
 
 		// An IP, or a name (A or AAAA) resolved through the WAN DNS at start.
@@ -236,9 +239,10 @@ return view.extend({
 		serverPort.tab = 'general';
 		serverPort.datatype = 'port';
 		serverPort.depends('type', 'ss');
+		serverPort.depends('type', 'socks5');
 		serverPort.rmempty = false;
 
-		var cmd = s.option(form.Value, 'cmd', _('Command'), '%PORT% %SERVER% %DNS_HOST% %DNS_PORT%');
+		var cmd = s.option(form.Value, 'cmd', _('Command'), '%PORT% %SERVER% %DNS_HOST% %DNS_PORT% %DNS_LOCAL_PORT%');
 		cmd.tab = 'general';
 		cmd.depends('type', 'other');
 		cmd.rmempty = false;
@@ -255,6 +259,8 @@ return view.extend({
 		tcpMode.value('redirect', 'REDIRECT');
 		tcpMode.value('tproxy', 'TPROXY');
 		tcpMode.default = 'redirect';
+		tcpMode.depends('type', 'ss');
+		tcpMode.depends('type', 'other');
 		tcpMode.description = _('Transparent proxy mode for TCP (REDIRECT or TPROXY)');
 
 		var encryptMethod = s.option(form.ListValue, 'encrypt_method', _('Encrypt Method'));
@@ -272,6 +278,33 @@ return view.extend({
 		password.depends('type', 'ss');
 		password.rmempty = false;
 
+		var username = s.option(form.Value, 'username', _('Username'));
+		username.tab = 'general';
+		username.modalonly = true;
+		username.depends('type', 'socks5');
+		username.validate = function(sid, value) {
+			var pass = formValue(this, sid, 'socks5_password') || '';
+			return !!value !== !!pass ? _('Username and password must both be set or both empty') : true;
+		};
+
+		var socks5Password = s.option(form.Value, 'socks5_password', _('Password'));
+		socks5Password.tab = 'general';
+		socks5Password.password = true;
+		socks5Password.modalonly = true;
+		socks5Password.depends('type', 'socks5');
+		socks5Password.validate = function(sid, value) {
+			var user = formValue(this, sid, 'username') || '';
+			return !!value !== !!user ? _('Username and password must both be set or both empty') : true;
+		};
+
+		var udpMode = s.option(form.ListValue, 'udp_mode', _('UDP Mode'));
+		udpMode.tab = 'general';
+		udpMode.modalonly = true;
+		udpMode.value('udp', 'UDP');
+		udpMode.value('tcp', 'UDP-in-TCP');
+		udpMode.default = 'udp';
+		udpMode.depends('type', 'socks5');
+
 		var timeout = s.option(form.Value, 'timeout', _('Connection Timeout'));
 		timeout.tab = 'advanced';
 		timeout.datatype = 'uinteger';
@@ -280,11 +313,47 @@ return view.extend({
 		timeout.modalonly = true;
 		timeout.depends('type', 'ss');
 
+		var workers = s.option(form.Value, 'workers', _('Worker Threads'));
+		workers.tab = 'advanced';
+		workers.datatype = 'range(1,64)';
+		workers.default = '1';
+		workers.rmempty = false;
+		workers.modalonly = true;
+		workers.depends('type', 'socks5');
+
+		var tcpTimeout = s.option(form.Value, 'tcp_timeout', _('TCP Timeout'));
+		tcpTimeout.tab = 'advanced';
+		tcpTimeout.datatype = 'min(1)';
+		tcpTimeout.default = '86400';
+		tcpTimeout.rmempty = false;
+		tcpTimeout.modalonly = true;
+		tcpTimeout.depends('type', 'socks5');
+
+		var udpTimeout = s.option(form.Value, 'udp_timeout', _('UDP Timeout'));
+		udpTimeout.tab = 'advanced';
+		udpTimeout.datatype = 'min(1)';
+		udpTimeout.default = '180';
+		udpTimeout.rmempty = false;
+		udpTimeout.modalonly = true;
+		udpTimeout.depends('type', 'socks5');
+
+		var udpAddress = s.option(form.Value, 'udp_address', _('UDP Address Override'));
+		udpAddress.tab = 'advanced';
+		udpAddress.datatype = 'ipaddr';
+		udpAddress.modalonly = true;
+		udpAddress.depends('type', 'socks5');
+
+		var pipeline = s.option(form.Flag, 'pipeline', _('Pipeline'));
+		pipeline.tab = 'advanced';
+		pipeline.modalonly = true;
+		pipeline.depends('type', 'socks5');
+
 		if (hasFastOpen) {
 			var fastOpen = s.option(form.Flag, 'fast_open', _('TCP Fast Open'));
 			fastOpen.tab = 'advanced';
 			fastOpen.modalonly = true;
 			fastOpen.depends('type', 'ss');
+			fastOpen.depends('type', 'socks5');
 		}
 
 		var noDelay = s.option(form.Flag, 'no_delay', _('TCP no-delay'));

@@ -97,9 +97,6 @@ msgstr "需要先配置 UDP 出口服务器"
 msgid "Requires a TCP exit server"
 msgstr "需要先配置 TCP 出口服务器"
 
-msgid "Expecting an IP address"
-msgstr "请填写 IP 地址"
-
 msgid "Disable"
 msgstr "禁用"
 
@@ -424,3 +421,42 @@ msgstr "未监听"
 
 msgid "user name"
 msgstr "用户名"
+
+msgid "Username"
+msgstr "用户名"
+
+msgid "Username and password must both be set or both empty"
+msgstr "用户名和密码必须同时填写或同时留空"
+
+msgid "UDP Mode"
+msgstr "UDP 模式"
+
+msgid "Worker Threads"
+msgstr "工作线程数"
+
+msgid "TCP Timeout"
+msgstr "TCP 超时"
+
+msgid "UDP Timeout"
+msgstr "UDP 超时"
+
+msgid "UDP Address Override"
+msgstr "UDP 覆盖地址"
+
+msgid "Pipeline"
+msgstr "握手流水线"
+
+msgid "Share TCP process"
+msgstr "共用 TCP 进程"
+
+msgid "Share UDP process"
+msgstr "共用 UDP 进程"
+
+msgid "Share DNS process"
+msgstr "共用 DNS 进程"
+
+msgid "Cannot share process with this role"
+msgstr "不能与该角色共用进程"
+
+msgid "SOCKS5 does not support DNS; use Via TCP or Via UDP"
+msgstr "SOCKS5 不支持作为 DNS 服务器，请选择复用 TCP 或复用 UDP"

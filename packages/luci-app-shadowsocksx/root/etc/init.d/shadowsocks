@@ -62,6 +62,35 @@ is_exit_action() {
 	return 1
 }
 
+is_ip() {
+	echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$'
+}
+
+is_proc_count() {
+	case "$1" in
+		[1-8]) return 0 ;;
+	esac
+	return 1
+}
+
+can_share() { # srv_type role1 role2
+	[ "$2" = "$3" ] && return 1
+	case "$1" in
+		ss|socks5) [ "$2" != dns ] && [ "$3" != dns ] ;;
+		other) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+hev_bin() {
+	[ -x /usr/sbin/hev-socks5-tproxy ] && { echo /usr/sbin/hev-socks5-tproxy; return; }
+	command -v hev-socks5-tproxy 2>/dev/null
+}
+
+yaml_quote() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+}
+
 # The WAN resolv file.
 resolv_file() {
 	srv_get general resolv_file /tmp/resolv.conf.d/resolv.conf.auto
@@ -98,6 +127,54 @@ gen_config_file() { # server
 	json_add_int timeout "$(srv_get $1 timeout 180)"
 	json_add_boolean reuse_port 1
 	json_dump -i > "$json"
+}
+
+gen_socks5_config() { # zone host_role srv roles port
+	local zone=$1 host_role=$2 srv=$3 roles=$4 port=$5
+	local yml=$RUN_DIR/$NAME.$zone.$host_role.yml
+	local addr=$(server_addr $srv)
+	local workers=$(srv_get $srv workers 1)
+	local udp_mode=$(srv_get $srv udp_mode udp)
+	local udp_addr=$(srv_get $srv udp_address)
+	local user=$(srv_get $srv username)
+	local pass=$(srv_get $srv socks5_password)
+	local tcp_to=$(srv_get $srv tcp_timeout 86400)
+	local udp_to=$(srv_get $srv udp_timeout 180)
+
+	{
+		echo "main:"
+		echo "  workers: $workers"
+		echo "socks5:"
+		echo "  port: $(srv_get $srv server_port)"
+		echo "  address: $(yaml_quote "$addr")"
+		echo "  udp: $(yaml_quote "$udp_mode")"
+		[ -n "$udp_addr" ] && echo "  udp-address: $(yaml_quote "$udp_addr")"
+		[ "$(srv_get $srv pipeline 0)" = 1 ] && echo "  pipeline: true"
+		if [ -n "$user" ] && [ -n "$pass" ]; then
+			echo "  username: $(yaml_quote "$user")"
+			echo "  password: $(yaml_quote "$pass")"
+		fi
+		[ "$(srv_get $srv fast_open 0)" = 1 ] && echo "  tcp-fastopen: true"
+		case " $roles " in
+			*" tcp "*)
+				echo "tcp:"
+				echo "  port: $port"
+				echo "  address: $(yaml_quote "$DNS_BIND")"
+				;;
+		esac
+		case " $roles " in
+			*" udp "*)
+				echo "udp:"
+				echo "  port: $port"
+				echo "  address: $(yaml_quote "$DNS_BIND")"
+				;;
+		esac
+		echo "misc:"
+		echo "  tcp-read-write-timeout: $((tcp_to * 1000))"
+		echo "  udp-read-write-timeout: $((udp_to * 1000))"
+		echo "  log-file: stderr"
+		echo "  log-level: warn"
+	} > "$yml"
 }
 
 # One procd instance: $1 name, rest = command.
@@ -154,50 +231,75 @@ gen_single_dns() { # json port wan|<zone_dns_port>|<ip>|<port> [ipv4|ipv6] [soMa
 	json_dump -i > $1
 }
 
-# Start <count> instances of one role (tcp|udp|dns) of a zone.
-start_role() { # zone role server port count [dns_host dns_host_port]
-	local zone=$1 role=$2 srv=$3 port=$4 count=$5 dns_host=$6 dns_host_port=$7 i cmd addr up zmark
+# Start <count> instances for a host role (and any roles sharing its process).
+start_role() { # zone host_role server roles port count [dns_port dns_host dns_host_port]
+	local zone=$1 role=$2 srv=$3 roles=$4 port=$5 count=$6 dns_port=$7 dns_host=$8 dns_host_port=$9
+	local i cmd addr up zmark stype local_port dh dp bin
 	if [ "$srv" = direct ]; then
-		gen_single_dns $RUN_DIR/$NAME.direct.$zone.json $port wan
+		gen_single_dns $RUN_DIR/$NAME.direct.$zone.json $dns_port wan
 		start_instance "$zone-dns-1" dnsmultizone -c $RUN_DIR/$NAME.direct.$zone.json
 		return
 	fi
 	if [ "$srv" = via_udp ] || [ "$srv" = via_tcp ]; then
 		eval "zmark=\$Z_MARK_$zone"
-		gen_single_dns $RUN_DIR/$NAME.$srv.$zone.json $port "$dns_host|$dns_host_port" "" "$zmark" "${srv#via_}"
+		gen_single_dns $RUN_DIR/$NAME.$srv.$zone.json $dns_port "$dns_host|$dns_host_port" "" "$zmark" "${srv#via_}"
 		start_instance "$zone-dns-1" dnsmultizone -c $RUN_DIR/$NAME.$srv.$zone.json
 		return
 	fi
 	# a name that does not resolve leaves the role out until the next start
 	addr=$(server_addr $srv)
 	[ -n "$addr" ] || return 0
+	stype=$(srv_get $srv type ss)
+	if [ "$stype" = socks5 ]; then
+		bin=$(hev_bin)
+		gen_socks5_config "$zone" "$role" "$srv" "$roles" "$port"
+		for i in $(seq ${count:-1}); do
+			start_instance "$zone-$role-$i" "$bin" "$RUN_DIR/$NAME.$zone.$role.yml"
+		done
+		return
+	fi
 	for i in $(seq ${count:-1}); do
-		if [ "$(srv_get $srv type)" = other ]; then
-			# one command for every role: %PORT% local port, %SERVER% server
-			# address, %DNS_HOST% / %DNS_PORT% zone DNS upstream (DNS role)
-			cmd=$(srv_get $srv cmd | sed -e "s|%PORT%|$port|g" -e "s|%SERVER%|$addr|g" \
-				-e "s|%DNS_HOST%|$dns_host|g" -e "s|%DNS_PORT%|$dns_host_port|g")
+		if [ "$stype" = other ]; then
+			# %PORT%: proxy port (or DNS port when DNS-only); %DNS_LOCAL_PORT%: zone DNS port;
+			# %SERVER%: resolved server address; %DNS_HOST% / %DNS_PORT%: zone DNS upstream.
+			case " $roles " in
+				*" tcp "*|*" udp "*) local_port=$port ;;
+				*) local_port=$dns_port ;;
+			esac
+			case " $roles " in
+				*" dns "*) dh=$dns_host; dp=$dns_host_port ;;
+				*) dh=""; dp="" ;;
+			esac
+			cmd=$(srv_get $srv cmd | sed -e "s|%PORT%|$local_port|g" -e "s|%DNS_LOCAL_PORT%|$dns_port|g" \
+				-e "s|%SERVER%|$addr|g" -e "s|%DNS_HOST%|$dh|g" -e "s|%DNS_PORT%|$dp|g")
 			start_instance "$zone-$role-$i" /bin/sh -c "exec $cmd"
 			continue
 		fi
 		gen_config_file $srv
-		case "$role" in
-			tcp)
+		case " $roles " in
+			*" tcp udp "*|*" udp tcp "*)
+				set -- ss-redir -c $RUN_DIR/$NAME.$srv.json -u -l $port --mtu $MTU $BIND
+				[ "$(srv_get $srv tcp_mode redirect)" = tproxy ] && set -- "$@" -T
+				[ "$(srv_get $srv fast_open 0)" = 1 ] && set -- "$@" --fast-open
+				[ "$(srv_get $srv no_delay 0)" = 1 ] && set -- "$@" --no-delay
+				[ "$(srv_get $srv udp_gso 0)" = 1 ] && set -- "$@" -G
+				;;
+			*" tcp "*)
 				set -- ss-redir -c $RUN_DIR/$NAME.$srv.json -l $port --mtu $MTU $BIND
 				[ "$(srv_get $srv tcp_mode redirect)" = tproxy ] && set -- "$@" -T
 				[ "$(srv_get $srv fast_open 0)" = 1 ] && set -- "$@" --fast-open
 				[ "$(srv_get $srv no_delay 0)" = 1 ] && set -- "$@" --no-delay
 				;;
-			udp)
+			*" udp "*)
 				set -- ss-redir -c $RUN_DIR/$NAME.$srv.json -U -l $port --mtu $MTU $BIND
 				[ "$(srv_get $srv udp_gso 0)" = 1 ] && set -- "$@" -G
 				;;
-			dns)
+			*" dns "*)
 				case "$dns_host" in
 					*:*) up="[$dns_host]:$dns_host_port" ;;
 					*) up="$dns_host:$dns_host_port" ;;
 				esac
-				set -- ss-tunnel -c $RUN_DIR/$NAME.$srv.json -U -l $port -L "$up" --mtu $MTU $BIND
+				set -- ss-tunnel -c $RUN_DIR/$NAME.$srv.json -U -l $dns_port -L "$up" --mtu $MTU $BIND
 				;;
 		esac
 		start_instance "$zone-$role-$i" "$@"
@@ -233,18 +335,46 @@ check_name() { # what name regex
 # type, and an other-type command takes the address only from %SERVER%.
 USED=" "
 use_server() { # server
+	local stype user pass uaddr w to
 	case "$USED" in *" $1 "*) return ;; esac
 	USED="$USED$1 "
-	case "$(srv_get $1 tcp_mode redirect)" in
-		redirect|tproxy) ;;
-		*) zone_err "server $1: bad tcp_mode '$(srv_get $1 tcp_mode)'" ;;
+	stype=$(srv_get $1 type ss)
+	case "$stype" in
+		ss|other)
+			case "$(srv_get $1 tcp_mode redirect)" in
+				redirect|tproxy) ;;
+				*) zone_err "server $1: bad tcp_mode '$(srv_get $1 tcp_mode)'" ;;
+			esac
+			;;
+		socks5)
+			[ -n "$(hev_bin)" ] || zone_err "server $1: hev-socks5-tproxy not found"
+			case "$(srv_get $1 udp_mode udp)" in
+				udp|tcp) ;;
+				*) zone_err "server $1: bad udp_mode '$(srv_get $1 udp_mode)'" ;;
+			esac
+			user=$(srv_get $1 username)
+			pass=$(srv_get $1 socks5_password)
+			if { [ -n "$user" ] && [ -z "$pass" ]; } || { [ -z "$user" ] && [ -n "$pass" ]; }; then
+				zone_err "server $1: username and password must both be set or both empty"
+			fi
+			uaddr=$(srv_get $1 udp_address)
+			[ -z "$uaddr" ] || is_ip "$uaddr" || zone_err "server $1: bad udp_address '$uaddr'"
+			w=$(srv_get $1 workers 1)
+			echo "$w" | grep -qE '^[1-9][0-9]*$' || zone_err "server $1: bad workers '$w'"
+			for to in "$(srv_get $1 tcp_timeout 86400)" "$(srv_get $1 udp_timeout 180)"; do
+				echo "$to" | grep -qE '^[1-9][0-9]*$' || zone_err "server $1: bad timeout '$to'"
+			done
+			;;
+		*)
+			zone_err "server $1: bad type '$stype'"
+			;;
 	esac
 	is_name $1 || return 0
 	case "$(srv_get $1 addr_type)" in
 		ipv4|ipv6) ;;
 		*) zone_err "server $1: bad addr_type '$(srv_get $1 addr_type)'" ;;
 	esac
-	[ "$(srv_get $1 type)" != other ] || srv_get $1 cmd | grep -q %SERVER% || \
+	[ "$stype" != other ] || srv_get $1 cmd | grep -q %SERVER% || \
 		zone_err "server $1: a name needs %SERVER% in the command"
 }
 
@@ -308,9 +438,11 @@ add_zone() {
 			[ "$dns" = via_tcp ] && { is_server "$tcp" || zone_err "zone $name: via_tcp requires a TCP server"; }
 			command -v dnsmultizone >/dev/null || zone_err "zone $name: dnsmultizone not found"
 			local dhost=$(srv_get $s dns_host)
-			if ! echo "$dhost" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$'; then
+			if ! is_ip "$dhost"; then
 				zone_err "zone $name: $dns requires an IP address for DNS upstream"
 			fi
+		elif [ "$dns" != direct ] && [ "$(srv_get $dns type ss)" = socks5 ]; then
+			zone_err "zone $name: socks5 does not support DNS; use via_tcp or via_udp"
 		# an other-type command takes the upstream only if it asks for it
 		elif [ "$dns" != direct ] && [ -z "$(srv_get $s dns_host)" ]; then
 			[ "$(srv_get $dns type)" = other ] && ! srv_get $dns cmd | grep -qE '%DNS_(HOST|PORT)%' || \
@@ -321,12 +453,35 @@ add_zone() {
 		is_server $srv && use_server $srv
 	done
 
+	local r p target rsrv tsrv tp
+	local tcp_p=$(srv_get $s tcp_processes 1)
+	local udp_p=$(srv_get $s udp_processes 1)
+	local dns_p=$(srv_get $s dns_processes 1)
+	for r in tcp udp dns; do
+		eval "rsrv=\$$r; p=\$${r}_p"
+		is_server "$rsrv" || continue
+		is_proc_count "$p" && continue
+		case "$p" in
+			share_tcp|share_udp|share_dns)
+				target=${p#share_}
+				eval "tsrv=\$$target; tp=\$${target}_p"
+				if [ "$target" = "$r" ] || ! is_server "$tsrv" || [ "$rsrv" != "$tsrv" ] || \
+				   ! is_proc_count "$tp" || ! can_share "$(srv_get $rsrv type ss)" "$r" "$target"; then
+					zone_err "zone $name: invalid ${r}_processes '$p'"
+				fi
+				;;
+			*)
+				zone_err "zone $name: bad ${r}_processes '$p'"
+				;;
+		esac
+	done
+
 	local tcp_spec udp_spec
 	case "$tcp" in
 		nil) tcp_spec=- ;;
 		reject|drop) tcp_spec=$tcp ;;
 		*)
-			if [ "$(srv_get $tcp tcp_mode redirect)" = tproxy ]; then
+			if [ "$(srv_get $tcp type ss)" = socks5 ] || [ "$(srv_get $tcp tcp_mode redirect)" = tproxy ]; then
 				tcp_spec="tproxy:$port"
 			else
 				tcp_spec=$port
@@ -856,21 +1011,44 @@ _alias_general() {
 }
 
 start_zone() {
-	local s=$1 name port tcp udp
+	local s=$1 name port dns_port dns_host dns_host_port tcp udp dns
+	local tcp_p udp_p dns_p r p srv roles other op osrv
 	name=$(srv_get $s name)
 	port=$(srv_get $s port)
+	dns_port=$(srv_get $s dns_port)
+	dns_host=$(srv_get $s dns_host)
+	dns_host_port=$(srv_get $s dns_host_port 53)
 	tcp=$(srv_get $s tcp_server nil)
 	udp=$(srv_get $s udp_server nil)
-	is_exit_action "$tcp" || start_role $name tcp "$tcp" $port $(srv_get $s tcp_processes 1)
-	is_exit_action "$udp" || start_role $name udp "$udp" $port $(srv_get $s udp_processes 1)
-	[ "$(srv_get $s dns_server nil)" = nil ] || start_role $name dns $(srv_get $s dns_server) $(srv_get $s dns_port) $(srv_get $s dns_processes 1) \
-		"$(srv_get $s dns_host)" "$(srv_get $s dns_host_port 53)"
+	dns=$(srv_get $s dns_server nil)
+	tcp_p=$(srv_get $s tcp_processes 1)
+	udp_p=$(srv_get $s udp_processes 1)
+	dns_p=$(srv_get $s dns_processes 1)
+
+	case "$dns" in
+		direct|via_udp|via_tcp)
+			start_role "$name" dns "$dns" dns "$port" 1 "$dns_port" "$dns_host" "$dns_host_port"
+			;;
+	esac
+
+	for r in tcp udp dns; do
+		eval "srv=\$$r; p=\$${r}_p"
+		is_server "$srv" || continue
+		case "$p" in share_*) continue ;; esac
+		roles=$r
+		for other in tcp udp dns; do
+			[ "$other" = "$r" ] && continue
+			eval "osrv=\$$other; op=\$${other}_p"
+			is_server "$osrv" && [ "$op" = "share_$r" ] && roles="$roles $other"
+		done
+		start_role "$name" "$r" "$srv" "$roles" "$port" "$p" "$dns_port" "$dns_host" "$dns_host_port"
+	done
 }
 
 start_service() {
 	local s
 	load_config
-	rm -f $RUN_DIR/$NAME.*.json
+	rm -f $RUN_DIR/$NAME.*.json $RUN_DIR/$NAME.*.yml
 	# switched off: like a stop, but the service stays registered
 	if [ "$(srv_get general enabled 0)" != 1 ]; then
 		/usr/bin/ss-rules -f
