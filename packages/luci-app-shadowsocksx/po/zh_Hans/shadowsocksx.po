@@ -168,6 +168,9 @@ msgstr "未分配策略的主机使用"
 msgid "Front"
 msgstr "前置"
 
+msgid "Front zone forms a loop"
+msgstr "前置出口形成环路"
+
 msgid "General"
 msgstr "常规"
 
@@ -350,12 +353,6 @@ msgstr "路由器自身所走的策略只能用 53 端口"
 
 msgid "This family only; use MAC for LAN devices with IPv6"
 msgstr "仅限该族；开了 IPv6 的 LAN 设备用 MAC"
-
-msgid "This server uses this zone as front"
-msgstr "该服务器以本区为前置"
-
-msgid "This zone uses this server"
-msgstr "该区域正在使用本服务器"
 
 msgid "Traffic of the router itself"
 msgstr "路由器自身发出的流量"

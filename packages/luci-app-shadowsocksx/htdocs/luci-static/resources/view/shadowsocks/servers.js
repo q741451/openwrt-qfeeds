@@ -225,10 +225,7 @@ return view.extend({
 		front.validate = function(sid, value) {
 			if (!value)
 				return true;
-			var used = uci.sections('shadowsocks', 'zone').some(function(z) {
-				return z.name === value && [ z.tcp_server, z.udp_server, z.dns_server ].indexOf(sid) >= 0;
-			});
-			return used ? _('This zone uses this server') : true;
+			return refs.frontLoop(value, null, sid) ? _('Front zone forms a loop') : true;
 		};
 		refs.keep(front, refs.named('zone'));
 

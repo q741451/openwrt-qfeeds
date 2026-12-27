@@ -93,10 +93,10 @@ return view.extend({
 			o.default = 'nil';
 			o.rmempty = false;
 			o.textvalue = listText;
-			// a server fronted by this zone would reach itself
+			// a server fronted by this zone (directly or indirectly) would loop
 			o.validate = function(sid, value) {
-				return servers.indexOf(value) >= 0 && uci.get('shadowsocks', value, 'front') === formValue(this, sid, 'name')
-					? _('This server uses this zone as front') : true;
+				return servers.indexOf(value) >= 0 && refs.frontLoop(uci.get('shadowsocks', value, 'front'), formValue(this, sid, 'name'), null)
+					? _('Front zone forms a loop') : true;
 			};
 			return refs.keep(o, function(v) {
 				return v === 'nil' || extraKeys.indexOf(v) >= 0 || servers.indexOf(v) >= 0;

@@ -547,17 +547,35 @@ add_server_ip() {
 	[ -n "$(srv_get $1 front)" ] || echo -n " $(server_addr $1)"
 }
 
+# Detect cycles in server -> front zone -> server chains (3-color DFS).
+check_front_cycle() { # server path
+	local s=$1 path=$2 zone z next
+	case "$FRONT_DONE" in *" $s "*) return 0 ;; esac
+	zone=$(srv_get $s front)
+	[ -n "$zone" ] || { FRONT_DONE="$FRONT_DONE$s "; return 0; }
+	z=$(sec_of zone "$zone") || return 0
+	for next in $(srv_get $z tcp_server) $(srv_get $z udp_server) $(srv_get $z dns_server); do
+		is_server "$next" || continue
+		case "$path" in
+			*" $next "*)
+				zone_err "server $s: front zone '$zone' forms a loop"
+				FRONT_DONE="$FRONT_DONE$s "
+				return 1
+				;;
+		esac
+		check_front_cycle "$next" "$path$next " || { FRONT_DONE="$FRONT_DONE$s "; return 1; }
+	done
+	FRONT_DONE="$FRONT_DONE$s "
+}
+
 # A server with a front zone is reached through that zone (its address is
 # routed there).
 add_front() {
-	local s=$1 zone addr z
+	local s=$1 zone addr
 	zone=$(srv_get $s front)
 	[ -n "$zone" ] || return 0
 	need zone "$zone" "server $s front" || return 0
-	z=$(sec_of zone "$zone")
-	case " $(srv_get $z tcp_server) $(srv_get $z udp_server) $(srv_get $z dns_server) " in
-		*" $s "*) zone_err "server $s: front zone '$zone' uses this server" ;;
-	esac
+	check_front_cycle "$s" " $s " || return 0
 	addr=$(server_addr $s)
 	[ -n "$addr" ] || return 0
 	# servers often share an address (e.g. its TCP and UDP entries)
@@ -568,7 +586,7 @@ gen_zone_file() {
 	local s p self ifs
 	mkdir -p $RUN_DIR
 	rm -f $ZONE_FILE.new $ZONE_FILE.rules
-	ZONES=""; PROFILES=""; PORTS=" "; ERRORS=0; USED=" "; IPSETS=" "; HOSTS=" "
+	ZONES=""; PROFILES=""; PORTS=" "; ERRORS=0; USED=" "; IPSETS=" "; HOSTS=" "; FRONT_DONE=" "
 	: > $ZONE_FILE.new
 	: > $ZONE_FILE.rules
 	# IPv4: the interfaces set, else all; IPv6: the interfaces set, else the
