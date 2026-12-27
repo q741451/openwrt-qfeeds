@@ -43,6 +43,9 @@ lists_dir ext /var/opkg-lists
 option overlay_root /overlay
 $qline
 EOF
+	if grep -q '^[[:space:]]*option[[:space:]]\+check_signature' /etc/opkg.conf 2>/dev/null; then
+		printf 'option check_signature\n' >> "$TMP_DIR/opkg-qfeeds.conf"
+	fi
 }
 
 opkg_qfeeds() { run env OPKG_CONF_DIR="$TMP_DIR/opkg.d" opkg -f "$TMP_DIR/opkg-qfeeds.conf" "$@"; }
