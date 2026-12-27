@@ -55,35 +55,5 @@ return baseclass.extend({
 			return render.apply(this, arguments);
 		};
 		return o;
-	},
-
-	// Whether following zone -> servers -> front zone from startZone reaches
-	// targetZone or targetServer (catches 1-hop and multi-hop front loops).
-	frontLoop: function(startZone, targetZone, targetServer) {
-		var queue = startZone ? [ startZone ] : [];
-		var seen = {};
-		while (queue.length) {
-			var zname = queue.shift();
-			if (seen[zname])
-				continue;
-			seen[zname] = true;
-			if (targetZone && zname === targetZone)
-				return true;
-			var z = uci.sections('shadowsocks', 'zone').filter(function(x) { return x.name === zname; })[0];
-			if (!z)
-				continue;
-			var srvs = [ z.tcp_server, z.udp_server, z.dns_server ];
-			for (var i = 0; i < srvs.length; i++) {
-				var srv = srvs[i];
-				if (!srv)
-					continue;
-				if (targetServer && srv === targetServer)
-					return true;
-				var next = uci.get('shadowsocks', srv, 'front');
-				if (next && !seen[next])
-					queue.push(next);
-			}
-		}
-		return false;
 	}
 });
