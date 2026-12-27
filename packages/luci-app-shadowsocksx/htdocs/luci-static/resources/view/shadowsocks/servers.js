@@ -242,8 +242,7 @@ return view.extend({
 		serverPort.depends('type', 'socks5');
 		serverPort.rmempty = false;
 
-		var cmd = s.option(form.Value, 'cmd', _('Command'),
-			E('span', {}, [ '%PORT% %SERVER%', E('br'), '%DNS_HOST% %DNS_PORT% %DNS_LPORT%' ]));
+		var cmd = s.option(form.Value, 'cmd', _('Command'), '%PORT% %SERVER%<br />%DNS_HOST% %DNS_PORT% %DNS_LPORT%');
 		cmd.tab = 'general';
 		cmd.depends('type', 'other');
 		cmd.rmempty = false;
