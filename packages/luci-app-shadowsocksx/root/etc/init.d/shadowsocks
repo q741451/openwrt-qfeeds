@@ -260,7 +260,7 @@ start_role() { # zone host_role server roles port count [dns_port dns_host dns_h
 	fi
 	for i in $(seq ${count:-1}); do
 		if [ "$stype" = other ]; then
-			# %PORT%: proxy port (or DNS port when DNS-only); %DNS_LOCAL_PORT%: zone DNS port;
+			# %PORT%: proxy port (or DNS port when DNS-only); %DNS_LPORT%: zone DNS port;
 			# %SERVER%: resolved server address; %DNS_HOST% / %DNS_PORT%: zone DNS upstream.
 			case " $roles " in
 				*" tcp "*|*" udp "*) local_port=$port ;;
@@ -270,7 +270,7 @@ start_role() { # zone host_role server roles port count [dns_port dns_host dns_h
 				*" dns "*) dh=$dns_host; dp=$dns_host_port ;;
 				*) dh=""; dp="" ;;
 			esac
-			cmd=$(srv_get $srv cmd | sed -e "s|%PORT%|$local_port|g" -e "s|%DNS_LOCAL_PORT%|$dns_port|g" \
+			cmd=$(srv_get $srv cmd | sed -e "s|%PORT%|$local_port|g" -e "s|%DNS_LPORT%|$dns_port|g" \
 				-e "s|%SERVER%|$addr|g" -e "s|%DNS_HOST%|$dh|g" -e "s|%DNS_PORT%|$dp|g")
 			start_instance "$zone-$role-$i" /bin/sh -c "exec $cmd"
 			continue

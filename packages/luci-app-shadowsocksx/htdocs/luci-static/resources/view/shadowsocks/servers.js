@@ -242,7 +242,8 @@ return view.extend({
 		serverPort.depends('type', 'socks5');
 		serverPort.rmempty = false;
 
-		var cmd = s.option(form.Value, 'cmd', _('Command'), '%PORT% %SERVER% %DNS_HOST% %DNS_PORT% %DNS_LOCAL_PORT%');
+		var cmd = s.option(form.Value, 'cmd', _('Command'),
+			E('span', {}, [ '%PORT% %SERVER%', E('br'), '%DNS_HOST% %DNS_PORT% %DNS_LPORT%' ]));
 		cmd.tab = 'general';
 		cmd.depends('type', 'other');
 		cmd.rmempty = false;
@@ -261,7 +262,7 @@ return view.extend({
 		tcpMode.default = 'redirect';
 		tcpMode.depends('type', 'ss');
 		tcpMode.depends('type', 'other');
-		tcpMode.description = _('Transparent proxy mode for TCP (REDIRECT or TPROXY)');
+		tcpMode.description = _('Transparent proxy mode for TCP');
 
 		var encryptMethod = s.option(form.ListValue, 'encrypt_method', _('Encrypt Method'));
 		encryptMethod.tab = 'general';

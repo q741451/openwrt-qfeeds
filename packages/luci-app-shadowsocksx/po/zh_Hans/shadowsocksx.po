@@ -360,8 +360,8 @@ msgstr "路由器自身发出的流量"
 msgid "Transparent Proxy"
 msgstr "透明代理"
 
-msgid "Transparent proxy mode for TCP (REDIRECT or TPROXY)"
-msgstr "TCP 透明代理模式（REDIRECT 或 TPROXY）"
+msgid "Transparent proxy mode for TCP"
+msgstr "TCP 透明代理模式"
 
 msgid "Transparent proxy port, TCP and UDP"
 msgstr "透明代理端口，TCP 与 UDP 共用"
