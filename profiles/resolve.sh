@@ -69,7 +69,7 @@ fi
 #    =2: full (adds -dnsmasq + dnsmasq-full for domain-based nftset/ipset routing)
 if [ "${CPKG_SS:-0}" -ge 1 ] && [ "$OFFICIAL_FEED" -ge 2 ]; then
 	[ "${CPKG_SS:-0}" -ge 2 ] && add -dnsmasq dnsmasq-full
-	addq luci-app-shadowsocksx shadowsocksx-libev
+	addq luci-app-shadowsocksx shadowsocksx-libev hev-socks5x-tproxy
 	if [ "$PACKAGE_VERSION" -ge 19 ]; then addq luci-i18n-shadowsocksx-zh-cn
 	else addq luci-i18n-shadowsocksx-zh_Hans; fi
 	if [ "$PACKAGE_VERSION" -ge 23 ]; then
