@@ -91,7 +91,7 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/sdk
           if [ ! -f /tmp/sdk.tar.zst ]; then
-            curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/sdk.tar.zst "${{ matrix.sdk }}"
+            curl -fsSL --http1.1 --connect-timeout 15 --speed-time 30 --speed-limit 102400 --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/sdk.tar.zst "${{ matrix.sdk }}"
           fi
           tar --zstd -xf /tmp/sdk.tar.zst --strip-components=1 -C /tmp/sdk
 
