@@ -460,3 +460,6 @@ msgstr "不能与该角色共用进程"
 
 msgid "SOCKS5 does not support DNS; use Via TCP or Via UDP"
 msgstr "SOCKS5 不支持作为 DNS 服务器，请选择复用 TCP 或复用 UDP"
+
+msgid "Remark"
+msgstr "备注"

@@ -181,6 +181,9 @@ return view.extend({
 		o.textvalue = listText;
 		refs.keep(o, refs.named('profile'));
 
+		o = s.option(form.Value, 'remark', _('Remark'));
+		o.optional = true;
+
 		return m.render().then(skipLegacyDepends);
 	}
 });
