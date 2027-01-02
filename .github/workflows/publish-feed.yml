@@ -82,9 +82,11 @@ jobs:
 
       - name: Download and extract SDK
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p /tmp/sdk
-          curl -fsSL --retry 3 "${{ matrix.sdk }}" | tar --zstd -xf - --strip-components=1 -C /tmp/sdk
+          curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/sdk.tar.zst "${{ matrix.sdk }}"
+          tar --zstd -xf /tmp/sdk.tar.zst --strip-components=1 -C /tmp/sdk
+          rm -f /tmp/sdk.tar.zst
 
       - name: Build all packages in a single parallel make
         env:
